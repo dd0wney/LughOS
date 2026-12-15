@@ -333,12 +333,24 @@ jobs:
       # test binary too, as the positive control. Each step in the loop runs
       # to the end so the summary names every failing architecture.
       - name: Check capture build
+        # Run after a unit-test failure too, so one summary shows every result.
+        if: ${{ !cancelled() }}
         env:
           ARCHITECTURES: ${{ inputs.architectures }}
         run: |
           mkdir -p test-logs
           failed=0
-          python3 scripts/test_check_capture_stream.py || failed=$((failed + 1))
+          # The earlier step already copied the summary file to
+          # GITHUB_STEP_SUMMARY, so every line goes to both.
+          record() {
+            echo "$1" | tee -a test-logs/test-summary.md >> "$GITHUB_STEP_SUMMARY"
+          }
+          if python3 scripts/test_check_capture_stream.py; then
+            record "- capture stream checker test: passed"
+          else
+            record "- capture stream checker test: failed"
+            failed=$((failed + 1))
+          fi
           chmod +x ./scripts/check_capture_build.sh
           for arch in $(printf '%s' "$ARCHITECTURES" | jq -r '.[]'); do
             case "$arch" in
@@ -346,15 +358,27 @@ jobs:
               riscv) continue ;;
               *) echo "::error::unsupported architecture '$arch'"; exit 1 ;;
             esac
+            # A failed unit-test step can leave no binary. Record that arch
+            # as failed and go on to the next one.
+            if [ ! -f "build/${arch}/lughos.bin" ]; then
+              record "- capture build ${arch}: failed (build/${arch}/lughos.bin missing)"
+              failed=$((failed + 1))
+              continue
+            fi
             if ./scripts/check_capture_build.sh "$arch"; then
-              line="- capture build ${arch}: passed"
+              record "- capture build ${arch}: passed"
             else
-              line="- capture build ${arch}: failed"
+              record "- capture build ${arch}: failed"
               failed=$((failed + 1))
             fi
-            # The earlier step already copied the summary file to
-            # GITHUB_STEP_SUMMARY, so these lines go to both.
-            echo "$line" | tee -a test-logs/test-summary.md >> "$GITHUB_STEP_SUMMARY"
+            # Negative control: a test binary as CAPTURE_BIN must exit 1. The
+            # binary check fails first, so this costs no boot time.
+            CAPTURE_BIN="build/${arch}/lughos.bin" ./scripts/check_capture_build.sh "$arch" > /dev/null 2>&1
+            rc=$?
+            if [ "$rc" -ne 1 ]; then
+              record "- capture check negative control ${arch}: failed"
+              failed=$((failed + 1))
+            fi
           done
           if [ "${failed}" -ne 0 ]; then
             echo "::error::${failed} capture check(s) failed"

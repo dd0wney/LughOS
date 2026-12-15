@@ -40,8 +40,24 @@ TIMEOUT="${LUGHOS_TEST_TIMEOUT:-40}"
 INITRD="build/$ARCH/user_hello"
 LOGDIR="test-logs"
 FORBID_PATTERN="EXCEPTION [0-9]+|PANIC|DABORT:|PABORT:"
+SELFTEST_MARK="PASS|FAIL"
 
 fail=0
+
+# A negative check passes only when grep exits 1 (no match). Exit 0 is a hit.
+# Exit 2 is a read error: the file is missing or unreadable, and that must not
+# count as "no match". Usage: absent PATTERN_KIND PATTERN FILE; PATTERN_KIND is
+# -F or -E. Return 0 = absent, 1 = present, 2 = grep error (message printed).
+absent() {
+    local kind="$1" pattern="$2" file="$3" rc
+    grep -a -q "$kind" -- "$pattern" "$file"
+    rc=$?
+    case "$rc" in
+        1) return 0 ;;
+        0) return 1 ;;
+        *) echo "FAIL: grep could not read $file (exit $rc)" >&2; return 2 ;;
+    esac
+}
 
 check_binaries() {
     local bin needle
@@ -62,10 +78,12 @@ check_binaries() {
     [ "$fail" -eq 0 ] || return 1
 
     for needle in "$SYMBOL" "$LOG_TEXT" "$WF_TEXT"; do
-        if grep -aqF -- "$needle" "$CAPTURE_BIN"; then
-            echo "FAIL: self-test code '$needle' found in $CAPTURE_BIN" >&2
-            fail=1
-        fi
+        absent -F "$needle" "$CAPTURE_BIN"
+        case $? in
+            0) ;;
+            1) echo "FAIL: self-test code '$needle' found in $CAPTURE_BIN" >&2; fail=1 ;;
+            *) fail=1 ;;
+        esac
     done
     [ "$fail" -eq 0 ] || return 1
 
@@ -118,8 +136,25 @@ check_boot() {
             fail=1
         fi
     done
-    if grep -aqE "$FORBID_PATTERN" "$cap_log"; then
-        echo "FAIL: $cap_log matches $(grep -aoE "$FORBID_PATTERN" "$cap_log" | head -1)" >&2
+    absent -E "$FORBID_PATTERN" "$cap_log"
+    case $? in
+        0) ;;
+        1) echo "FAIL: $cap_log matches $(grep -aoE "$FORBID_PATTERN" "$cap_log" | head -1)" >&2; fail=1 ;;
+        *) fail=1 ;;
+    esac
+
+    # This check catches a future self-test that the three string needles and
+    # the three stream fingerprints do not know. Every current self-test prints
+    # PASS or FAIL, so the capture console must hold neither.
+    absent -E "$SELFTEST_MARK" "$cap_log"
+    case $? in
+        0) ;;
+        1) echo "FAIL: $cap_log matches the self-test marker '$SELFTEST_MARK': $(grep -aoE "$SELFTEST_MARK" "$cap_log" | head -1)" >&2; fail=1 ;;
+        *) fail=1 ;;
+    esac
+    # Positive control for the marker: the test console must match it.
+    if ! grep -aqE -- "$SELFTEST_MARK" "$tst_log"; then
+        echo "FAIL: instrument cannot see the self-test marker '$SELFTEST_MARK' in $tst_log" >&2
         fail=1
     fi
 
