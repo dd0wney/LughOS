@@ -1,0 +1,9 @@
+{
+  "project": "lughos",
+  "comment": "Follow-ups found during the capture-build work (PR #5, 2026-12-15).",
+  "tasks": [
+    {"id": "x86-no-tss-user-switch", "track": "bugs", "status": "pending",
+     "title": "x86: QEMU aborts 'qemu: fatal: invalid tss type' (exit 134) at the first ring-3 -> ring-0 transition. No TSS exists: GDT limit 0x27 (5 entries, no TSS descriptor), no ltr, TR=0; fault at EIP=0x400033 CPL=3 in user_hello. Fix: add a TSS descriptor to the GDT (kernel/arch/x86/gdt.c), set ss0/esp0, ltr it, and update esp0 on context switch. Effect today: x86 captures hold only 3 boot records; run_unit_tests.sh passes only because its marker precedes the switch, and its 'the kernel idles' comment is false for x86. Done when an x86 boot idles to timeout and its capture shows user_hello records (as ARM does)."}
+  ],
+  "deps": []
+}

@@ -115,6 +115,57 @@ auditor_fault(fault_pc, dfar, dfsr, spsr, ft);
 - Rationale: explicit branch is documentation and forward-compatibility hygiene; the
   existing unknown-type fallthrough already handles it correctly.
 
+## Data provenance rule
+
+*Amendment, 2026-11-28.* Model inputs and training labels travel in separate streams.
+
+**Rule.** Every field of an `AUDITOR_REC_FAULT` record holds a value the kernel
+observed at fault time: a register (`fault_pc`, DFAR, DFSR, SPSR), kernel state
+(`current_task`, `jiffies`), or a value decoded from those (the fault subtype). No
+field carries what the fault *means*: the expected outcome, the correct recovery
+action, a scenario or test-case id, or whether the fault was deliberate.
+
+**Why.** The JEPA encoder trains on this stream. A field that encodes the answer
+lets a model score well by reading that field instead of learning from the observed
+state, and the score then says nothing about real faults.
+[llm.asm `04-ring1-kernel-surgeon`](https://github.com/alesha-pro/llm.asm/tree/main/04-ring1-kernel-surgeon)
+is a worked example: its fault prompt carries a "contract" string that states the
+safe fix (`hv/surgeon.c:231-249`, or a guest-supplied hint from
+`guest/crash_mod/surgeon_crash.c:52-61`), so its reported 97.5% pass rate measures
+instruction-following, not diagnosis.
+
+**Consequences.**
+- The reserved slots (`priority`, `channel_id`, `payload_hash[12..15]`) stay zero.
+  They are not a place for labels, test markers, or annotations. A new value may take
+  a slot only if it passes the rule above.
+- No field takes its value from data the faulting context supplies through a side
+  channel (a syscall, an IPC message, or a buffer written just before the fault). The
+  faulting code is the party under observation; its claims about the fault are not
+  observations.
+- Labels for deliberately triggered faults live outside the telemetry stream, in a
+  manifest the test harness writes. The manifest maps a record (by `jiffies` and
+  `fault_pc`) to its scenario and expected outcome. The encoder's input loader never
+  opens the manifest; only the evaluation step joins the two.
+
+**Decided 2026-12-15: training captures come from the capture build
+(`make capture-<arch>`).** `test_fault_telemetry()` (`kernel/main.c:300`) runs on
+every boot of the test build and emits two synthetic records (`fault_pc`
+`0xDEAD0000` and `0xCAFE0000`). On the wire they are indistinguishable from real
+aborts. The other boot self-tests have the same shape for their own record types.
+`test_ipc_enforcement()` provokes DENY records by design, per its comment. The
+capture build omits all the boot self-tests, so its stream holds no self-test record
+and needs no format change. The capture build still runs the user test program
+`user/tests/hello.c`, which adds some staged records. See "Known staged source: the
+user test program" in the design doc. The design is in
+[2026-12-15-capture-build-design.md](2026-12-15-capture-build-design.md). In the
+test build, the domain edge 0→1 is test pollution. It is not declared policy.
+
+Rejected options: self-tests that write manifest entries (a missed writer corrupts
+the stream silently) and an in-band marker such as `priority = 1` (it puts a label
+in the input, which this rule forbids). The cost of the chosen option is that the C
+emit path runs only in the test build. The capture check script boots the test
+build as the positive control for that path.
+
 ## Files changed
 
 | File | Nature of change |

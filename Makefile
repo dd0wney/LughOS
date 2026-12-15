@@ -142,12 +142,22 @@ RISCV_OBJS = $(KERNEL_SRC:.c=.riscv.o) $(RISCV_SPECIFIC_SRC:.c=.riscv.o) $(SCHED
            $(UPDATE_SRC:.c=.riscv.o) $(AUDITOR_SRC:.c=.riscv.o) $(WORKFLOW_SRC:.c=.riscv.o) \
            $(RISCV_BOOT_SRC:.S=.riscv.o) $(RISCV_SYSCALL_SRC:.S=.riscv.o) $(SYSCALL_SRC:.c=.riscv.o)
 
+# Capture builds: only kernel/main.c has a -DLUGH_CAPTURE_BUILD variant.
+# A flag on every object would let one tree hold mixed objects, and a
+# stale object from the other mode would link without any error. One
+# variant file, named *.capture.*.o, cannot collide with the default
+# objects. The capture build design rules out the stale-object failure this way.
+X86_CAPTURE_OBJS = $(filter-out kernel/main.x86.o,$(X86_OBJS)) kernel/main.capture.x86.o
+ARM_CAPTURE_OBJS = $(filter-out kernel/main.arm.o,$(ARM_OBJS)) kernel/main.capture.arm.o
+
 X86_OUT = build/x86
 ARM_OUT = build/arm
 RISCV_OUT = build/riscv
 X86_BIN = $(X86_OUT)/lughos.bin
 ARM_BIN = $(ARM_OUT)/lughos.bin
 RISCV_BIN = $(RISCV_OUT)/lughos.bin
+X86_CAPTURE_BIN = $(X86_OUT)/lughos-capture.bin
+ARM_CAPTURE_BIN = $(ARM_OUT)/lughos-capture.bin
 X86_USER_BIN = $(X86_OUT)/user_hello
 ARM_USER_BIN = $(ARM_OUT)/user_hello
 RISCV_USER_BIN = $(RISCV_OUT)/user_hello
@@ -178,7 +188,8 @@ endif
 #
 # The `-` prefix keeps the first build (no .d files yet) quiet.
 ALL_DEP_FILES = $(X86_OBJS:.o=.d) $(ARM_OBJS:.o=.d) $(RISCV_OBJS:.o=.d) \
-                $(USER_X86_OBJS:.o=.d) $(USER_ARM_OBJS:.o=.d) $(USER_RISCV_OBJS:.o=.d)
+                $(USER_X86_OBJS:.o=.d) $(USER_ARM_OBJS:.o=.d) $(USER_RISCV_OBJS:.o=.d) \
+                kernel/main.capture.x86.d kernel/main.capture.arm.d
 -include $(ALL_DEP_FILES)
 
 all: $(ALL_TARGETS)
@@ -208,6 +219,39 @@ else
 	@exit 1
 endif
 
+capture-x86:
+ifeq ($(X86_TOOLCHAIN_AVAILABLE),1)
+	@$(MAKE) user_x86 $(X86_CAPTURE_BIN)
+else
+	@echo "Error: X86 toolchain not available"
+	@exit 1
+endif
+
+capture-arm:
+ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
+	@$(MAKE) user_arm $(ARM_CAPTURE_BIN)
+else
+	@echo "Error: ARM toolchain not available"
+	@exit 1
+endif
+
+# The capture macro must appear in kernel/main.c and nowhere else. If a
+# second file used it, a stale object from the default build could link
+# into a capture binary. Zero hits in main.c means the search is broken.
+capture-guard:
+	@hits=$$(grep -rl 'LUGH_CAPTURE_BUILD' kernel services include lib user \
+	    --include='*.c' --include='*.h' --include='*.S' 2>/dev/null); \
+	if ! echo "$$hits" | grep -qx 'kernel/main.c'; then \
+	    echo "capture-guard: kernel/main.c does not use LUGH_CAPTURE_BUILD (search broken?)"; \
+	    exit 1; \
+	fi; \
+	others=$$(echo "$$hits" | grep -vx 'kernel/main.c'); \
+	if [ -n "$$others" ]; then \
+	    echo "capture-guard: LUGH_CAPTURE_BUILD used outside kernel/main.c:"; \
+	    echo "$$others"; \
+	    exit 1; \
+	fi
+
 riscv: 
 ifeq ($(RISCV_TOOLCHAIN_AVAILABLE),1)
 	@$(MAKE) user_riscv $(RISCV_BIN)
@@ -236,12 +280,34 @@ $(ARM_BIN): $(ARM_OBJS) $(ARM_USER_OBJ)
 	@echo "Checking binary for security issues..."
 	@objdump -d $@ | grep -i "mov.*sp.*r" || echo "No stack exec vulnerabilities found"
 
+# capture-guard is order-only: it must run, but its timestamp must not
+# force a relink. Order-only also keeps it ahead of the link under -j.
+$(X86_CAPTURE_BIN): $(X86_CAPTURE_OBJS) $(X86_USER_OBJ) | capture-guard
+	@mkdir -p $(X86_OUT)
+	$(X86_LD) $(X86_LDFLAGS) -o $@ $^ $(LIBS)
+	@echo "Built x86 capture kernel: $@"
+
+$(ARM_CAPTURE_BIN): $(ARM_CAPTURE_OBJS) $(ARM_USER_OBJ) | capture-guard
+	@mkdir -p $(ARM_OUT)
+	$(ARM_LD) $(ARM_LDFLAGS) -o $@ $^ $(LIBS)
+	@echo "Built ARM capture kernel: $@"
+
 $(RISCV_BIN): $(RISCV_OBJS) $(RISCV_USER_OBJ)
 	@mkdir -p $(RISCV_OUT)
 	$(RISCV_LD) $(RISCV_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built RISC-V kernel: $@"
 	@echo "Checking binary for security issues..."
 	@objdump -d $@ | grep -i "^.*sp" || echo "No stack exec vulnerabilities found"
+
+# The generic rule %.x86.o: %.c cannot build kernel/main.capture.x86.o,
+# because it would need kernel/main.capture.c, which does not exist. So
+# make falls to these rules whatever the order. They sit first only as a
+# precaution.
+%.capture.x86.o: %.c
+	./scripts/fix_toolchain_paths.sh $(X86_CC) $(X86_CFLAGS) -DLUGH_CAPTURE_BUILD -c $< -o $@
+
+%.capture.arm.o: %.c
+	./scripts/fix_toolchain_paths.sh $(ARM_CC) $(ARM_CFLAGS) -DLUGH_CAPTURE_BUILD -c $< -o $@
 
 %.x86.o: %.c
 	./scripts/fix_toolchain_paths.sh $(X86_CC) $(X86_CFLAGS) -c $< -o $@
@@ -368,4 +434,4 @@ endif
 ci: clean $(ALL_TARGETS) test analyze security-check
 	@echo "CI pipeline completed successfully"
 
-.PHONY: all x86 arm riscv clean run debug analyze security-check test ci
+.PHONY: all x86 arm riscv capture-x86 capture-arm capture-guard clean run debug analyze security-check test ci

@@ -16,6 +16,7 @@
 #include "main_debug.h"
 
 // Forward declarations
+#ifndef LUGH_CAPTURE_BUILD
 void test_nng(void);
 void test_nng_patterns(void);
 void test_energy_grid_alert(void);
@@ -27,6 +28,7 @@ void test_task_lifecycle(void);
 void test_frame_allocator(void);
 void test_mmu_protection(void);
 void test_fault_telemetry(void);
+#endif /* !LUGH_CAPTURE_BUILD */
 int  init_ipc(void);
 int  ipc_create_channel(uint32_t security_level, uint32_t domain,
                         uint32_t cap_mask, int protocol);
@@ -46,6 +48,7 @@ extern scheduler_ops_t rr_scheduler;
 static task_t user_init_task;
 int user_bootstrap_channel = -1;
 
+#ifndef LUGH_CAPTURE_BUILD
 // Test NNG messaging functionality
 void test_nng(void) {
     log_message(LOG_INFO, "Testing NNG messaging functionality...\n");
@@ -1727,6 +1730,7 @@ static void test_workflow(void) {
 
     log_message(LOG_INFO, "Workflow tests: %d/6 passed\n", pass);
 }
+#endif /* !LUGH_CAPTURE_BUILD */
 
 /**
  * @brief Initialize the kernel and its subsystems
@@ -1857,6 +1861,11 @@ void kmain(void) {
     // Initialize scheduler
     rr_scheduler.init(NULL);
 
+    /* Provenance rule: the JEPA encoder trains on telemetry, and the
+     * self-tests emit records that look like real events. A capture build
+     * (-DLUGH_CAPTURE_BUILD) therefore runs none of them.
+     * See docs/superpowers/specs/2026-12-15-capture-build-design.md */
+#ifndef LUGH_CAPTURE_BUILD
     // Run NNG tests
     test_nng();
     test_energy_grid_alert();
@@ -1876,6 +1885,9 @@ void kmain(void) {
 
     // Test the update system
     test_update_system();
+#else
+    log_message(LOG_INFO, "boot self-tests: disabled (capture build)\n");
+#endif
 
     // All policy mutations are done — seal the domain matrix so a
     // compromised user task cannot widen cross-domain reachability.
