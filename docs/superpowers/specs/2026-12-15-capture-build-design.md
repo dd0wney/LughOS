@@ -10,8 +10,9 @@ the self-tests in `kernel/main.c`, and they emit records that look like real
 events: two fabricated `AUDITOR_REC_FAULT` records (`fault_pc` `0xDEAD0000` and
 `0xCAFE0000`), provoked DENY records, a `DOMAIN_EDGE` record, and so on. Nothing
 in the stream says which records are staged. Training captures must come from a
-build that does not run the self-tests, so the stream holds only real events for
-every record type.
+build that does not run the self-tests, so the stream holds no self-test record.
+The stream is not free of all staged source: see "Known staged source: the user
+test program".
 
 ## Goals
 
@@ -37,7 +38,7 @@ every record type.
 ## Decided
 
 - **Empty domain matrix in the capture build.** `test_ipc_enforcement()` calls
-  `domain_edge_set(0, 1)` (`kernel/main.c:427`) and never removes the edge; it
+  `domain_edge_set(0, 1)` (`kernel/main.c:430`) and never removes the edge; it
   is the only `domain_edge_set` call on the boot path. The capture build therefore
   seals an empty matrix. The 0→1 edge is test pollution, not declared policy.
   Accepted cost: `make test` checks a policy (edge 0→1 present) that differs from
@@ -77,11 +78,18 @@ every record type.
      `Testing auditor_fault() emit path`, and the log text
      `Workflow tests: %d/6 passed`. The third string is a log string because
      the compiler can inline the static `test_workflow` symbol away. The check
-     uses `grep -a`, not `nm`, because the CI test job has no target `nm`.
-   - An x86 capture boot (QEMU, COM2 to a file) yields no fault record with
-     `fault_pc` `0xDEAD0000` or `0xCAFE0000` and no `DOMAIN_EDGE` record; the same
-     boot of the test binary yields all three.
+     uses `grep -a`, not `nm`, because the CI test job has no cross toolchain.
+   - The boot check runs on x86 and ARM (QEMU, second serial to a file). The
+     capture stream has no fault record with `fault_pc` `0xDEAD0000` or
+     `0xCAFE0000` and no `DOMAIN_EDGE` record. The stream checker accepts
+     "clean" only when the `kernel_task` backfill records are present. The test
+     boot yields all three staged records.
    - The capture boot log contains `boot self-tests: disabled (capture build)`.
+   - The capture console log has no match of `PASS|FAIL`, and the test console
+     log has at least one. This catches a future self-test that the three
+     strings and the three fingerprints do not know.
+   - `SKIP_BINARY_CHECK=1` turns off the binary check. Use it only to prove that
+     the boot check can fail. Never set it in CI.
 5. **Spec update.** The "Open" paragraph in the fault-auditor spec becomes
    "Decided 2026-12-15", points here, and records the 0→1 edge as test pollution.
 
@@ -89,6 +97,26 @@ every record type.
 
 - Whether the check runs as a step in the existing reusable CI workflow or as a
   new `make` target that CI calls.
-- On ARM, whether the auditor stream reaches a capturable UART. If it does not,
-  the ARM check is the `nm` and boot-log parts only, and the gap is stated.
 - Confirming that nothing outside the self-tests calls a `test_*` function.
+
+## Known staged source: the user test program
+
+The capture binary links and runs `user/tests/hello.c`. This is a test program,
+so the capture stream is not free of staged records. On ARM the capture holds 6
+records:
+
+- `TASK_CREATE` 1
+- `TASK_CREATE` 2
+- `CHAN_CREATE` 1
+- `DENY` op=0x200 (`OP_WRITE`, provoked by `hello.c`)
+- `MSG` op=0x100 (the `hello.c` grid alert test)
+- `TASK_EXIT` 2
+
+The x86 capture holds only the first three. The x86 kernel stops at the first
+switch to user mode ("qemu: fatal: invalid tss type").
+
+Ruling: this branch does not remove these records and does not add fingerprints
+for them.
+
+Follow-up: give the capture build a boot workload that is not a test program, or
+no user program. Then add a fingerprint or a clean-rule check for it.

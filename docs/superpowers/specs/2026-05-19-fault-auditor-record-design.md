@@ -148,13 +148,15 @@ instruction-following, not diagnosis.
   opens the manifest; only the evaluation step joins the two.
 
 **Decided 2026-12-15: training captures come from the capture build
-(`make capture-<arch>`).** `test_fault_telemetry()` (`kernel/main.c:297`) runs on
+(`make capture-<arch>`).** `test_fault_telemetry()` (`kernel/main.c:300`) runs on
 every boot of the test build and emits two synthetic records (`fault_pc`
 `0xDEAD0000` and `0xCAFE0000`). On the wire they are indistinguishable from real
 aborts. The other boot self-tests have the same shape for their own record types.
 `test_ipc_enforcement()` provokes DENY records by design, per its comment. The
-capture build omits all the boot self-tests, so its stream holds only real events
-for every record type and needs no format change. The design is in
+capture build omits all the boot self-tests, so its stream holds no self-test record
+and needs no format change. The capture build still runs the user test program
+`user/tests/hello.c`, which adds some staged records. See "Known staged source: the
+user test program" in the design doc. The design is in
 [2026-12-15-capture-build-design.md](2026-12-15-capture-build-design.md). In the
 test build, the domain edge 0→1 is test pollution. It is not declared policy.
 
