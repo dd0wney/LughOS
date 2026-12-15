@@ -15,8 +15,11 @@
 #
 # The boot check runs both binaries under QEMU. The console is the first
 # -serial and the auditor stream is the second. QEMU's exit status is
-# ignored, because the kernel idles and timeout always kills it. The logs
-# decide, as in run_unit_tests.sh.
+# ignored and the logs decide, as in run_unit_tests.sh. The ARM kernel idles
+# until timeout kills it. The x86 kernel does not: QEMU stops at once with
+# "qemu: fatal: invalid tss type" (SIGABRT, exit 134) at the first switch to
+# user mode. That is a kernel defect outside this check; every record before
+# the switch is already in the capture.
 
 set -u
 
@@ -73,8 +76,8 @@ check_binaries() {
 # TEL, QEMU stderr to ERR.
 boot() {
     local kernel="$1" log="$2" tel="$3" err="$4"
-    # The brace group hides bash's "Aborted" job message: x86 QEMU can abort
-    # under -no-reboot, and the logs decide the verdict, not the signal.
+    # The brace group hides bash's "Aborted" job message from the x86 QEMU
+    # abort described at the top. QEMU's own message stays in $err.
     : > "$log"
     : > "$tel"
     case "$ARCH" in
