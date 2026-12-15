@@ -109,7 +109,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc g++ binutils nasm gcc-arm-none-eabi binutils-arm-none-eabi
           sudo apt-get install -y gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu
-          sudo apt-get install -y cmake make git qemu-system-i386 qemu-system-arm qemu-system-riscv64 unzip
+          # Real package names, not the qemu-system-i386 / -riscv64 aliases.
+          # On ubuntu-26.04 those aliases are virtual packages with two
+          # providers each (plain and -hwe), and apt-get refuses to choose.
+          sudo apt-get install -y cmake make git qemu-system-x86 qemu-system-arm qemu-system-riscv unzip
 
       - name: Cache i686-elf toolchain
         id: cache-i686-elf-toolchain
@@ -254,7 +257,10 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-i386 qemu-system-arm qemu-system-riscv64
+          # Real package names, not the qemu-system-i386 / -riscv64 aliases.
+          # On ubuntu-26.04 those aliases are virtual packages with two
+          # providers each (plain and -hwe), and apt-get refuses to choose.
+          sudo apt-get install -y qemu-system-x86 qemu-system-arm qemu-system-riscv
 
       # Every step below iterates the architectures the caller asked for,
       # read from the environment rather than interpolated into the script.
