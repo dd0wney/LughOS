@@ -101,13 +101,15 @@ def test_trailing_partial_record_ignored():
 
 def test_bad_magic_fails():
     bad = make_record(REC_TASK_CREATE, magic=0)
-    expect_rc(bad, "clean", 1)
-    expect_rc(bad, "staged", 1)
+    for expect in ("clean", "staged"):
+        out = expect_rc(bad, expect, 1)
+        assert "magic" in out, out
 
 
 def test_staged_requires_all_three():
     expect_rc(dead_fault() + cafe_fault() + domain_edge(), "staged", 0)
-    expect_rc(cafe_fault() + domain_edge(), "staged", 1)
+    out = expect_rc(cafe_fault() + domain_edge(), "staged", 1)
+    assert "missing dead_fault" in out, out
     expect_rc(dead_fault() + domain_edge(), "staged", 1)
     expect_rc(dead_fault() + cafe_fault(), "staged", 1)
 

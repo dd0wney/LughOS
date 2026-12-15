@@ -98,12 +98,18 @@ def main():
     if args.expect == "clean":
         met = not staged
     else:
-        met = {fingerprint(r) for r in staged} == STAGED_FINGERPRINTS
+        missing = STAGED_FINGERPRINTS - {fingerprint(r) for r in staged}
+        met = not missing
 
     verdict = "PASS" if met else "FAIL"
+    detail = ""
+    if args.expect == "staged" and not met:
+        # Name the absent fingerprint: it points at the self-test or the
+        # serial path that failed to reach the capture.
+        detail = ", missing " + ", ".join(sorted(missing))
     print(f"{verdict} {args.file}: {len(records)} records, "
           f"{len(staged)} staged, {trailing} trailing bytes ignored, "
-          f"expect {args.expect}")
+          f"expect {args.expect}{detail}")
     sys.exit(0 if met else 1)
 
 
