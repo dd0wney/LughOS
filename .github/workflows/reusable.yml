@@ -152,6 +152,11 @@ jobs:
             i686-elf-gcc --version > /dev/null
           fi
           make "$ARCH"
+          # The capture build is the source of training streams. The test
+          # job checks it, so the artifact must carry it.
+          case "$ARCH" in
+            x86|arm) make "capture-$ARCH" ;;
+          esac
 
       # run_tests.sh returns a meaningful status, so it is not wrapped in
       # `|| true` here. Discarding it would waste the only end-to-end gate
@@ -320,6 +325,36 @@ jobs:
 
           if [ "${failed}" -ne 0 ]; then
             echo "::error::${failed} architecture(s) failed"
+            exit 1
+          fi
+
+      # The capture binaries must hold no boot self-test code, and a boot
+      # must give a stream with no staged record. The check script boots the
+      # test binary too, as the positive control. Each step in the loop runs
+      # to the end so the summary names every failing architecture.
+      - name: Check capture build
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
+        run: |
+          mkdir -p test-logs
+          failed=0
+          python3 scripts/test_check_capture_stream.py || failed=$((failed + 1))
+          chmod +x ./scripts/check_capture_build.sh
+          for arch in $(printf '%s' "$ARCHITECTURES" | jq -r '.[]'); do
+            case "$arch" in
+              x86|arm) ;;
+              riscv) continue ;;
+              *) echo "::error::unsupported architecture '$arch'"; exit 1 ;;
+            esac
+            if ./scripts/check_capture_build.sh "$arch"; then
+              echo "- capture build ${arch}: passed" >> test-logs/test-summary.md
+            else
+              echo "- capture build ${arch}: failed" >> test-logs/test-summary.md
+              failed=$((failed + 1))
+            fi
+          done
+          if [ "${failed}" -ne 0 ]; then
+            echo "::error::${failed} capture check(s) failed"
             exit 1
           fi
 

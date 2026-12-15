@@ -71,8 +71,13 @@ every record type.
      source file other than `kernel/main.c`.
 4. **Check script** (`scripts/check_capture_build.sh`), every negative paired
    with a positive control:
-   - `nm` on the capture binary finds no `test_fault_telemetry`; `nm` on the
-     test binary finds it.
+   - `grep -a` on the ELF bytes of the capture binary finds none of three
+     self-test strings; the same `grep -a` on the test binary finds all three.
+     The strings are the symbol `test_fault_telemetry`, the log text
+     `Testing auditor_fault() emit path`, and the log text
+     `Workflow tests: %d/6 passed`. The third string is a log string because
+     the compiler can inline the static `test_workflow` symbol away. The check
+     uses `grep -a`, not `nm`, because the CI test job has no target `nm`.
    - An x86 capture boot (QEMU, COM2 to a file) yields no fault record with
      `fault_pc` `0xDEAD0000` or `0xCAFE0000` and no `DOMAIN_EDGE` record; the same
      boot of the test binary yields all three.

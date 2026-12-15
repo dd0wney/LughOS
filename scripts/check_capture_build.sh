@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# Check that the capture binary holds no boot self-test code.
+# Check that the capture build holds no boot self-test code and emits a clean stream.
 #
 # Usage: scripts/check_capture_build.sh ARCH   (ARCH = x86 or arm)
 # Env:   CAPTURE_BIN, TEST_BIN override the default binary paths.
+#        LUGHOS_TEST_TIMEOUT sets the per-boot limit (default 40s).
 # Exit:  0 = all checks pass, 1 = a check failed, 2 = unsupported ARCH.
 #
 # This script does not call make. The CI test job has no cross toolchain,
 # so it checks the bytes of the ELF files with grep, not with nm. The
 # symbol name lives in .strtab and the log string lives in .rodata.
-# The test binary is the positive control: it must show both strings.
+# The test binary is the positive control: it must show all the strings.
+#
+# The boot check runs both binaries under QEMU. The console is the first
+# -serial and the auditor stream is the second. QEMU's exit status is
+# ignored, because the kernel idles and timeout always kills it. The logs
+# decide, as in run_unit_tests.sh.
 
 set -u
 
@@ -25,30 +31,108 @@ LOG_TEXT="Testing auditor_fault() emit path"
 # A string from a different self-test, so one removed test cannot hide the rest.
 WF_TEXT="Workflow tests: %d/6 passed"
 
+TIMEOUT="${LUGHOS_TEST_TIMEOUT:-40}"
+INITRD="build/$ARCH/user_hello"
+LOGDIR="test-logs"
+FORBID_PATTERN="EXCEPTION [0-9]+|PANIC|DABORT:|PABORT:"
+
 fail=0
 
-for bin in "$TEST_BIN" "$CAPTURE_BIN"; do
-    if [ ! -f "$bin" ]; then
-        echo "FAIL: missing binary $bin" >&2
+check_binaries() {
+    local bin needle
+    for bin in "$TEST_BIN" "$CAPTURE_BIN"; do
+        if [ ! -f "$bin" ]; then
+            echo "FAIL: missing binary $bin" >&2
+            fail=1
+        fi
+    done
+    [ "$fail" -eq 0 ] || return 1
+
+    for needle in "$SYMBOL" "$LOG_TEXT" "$WF_TEXT"; do
+        if ! grep -aqF -- "$needle" "$TEST_BIN"; then
+            echo "FAIL: instrument cannot see self-test code: '$needle' not in $TEST_BIN" >&2
+            fail=1
+        fi
+    done
+    [ "$fail" -eq 0 ] || return 1
+
+    for needle in "$SYMBOL" "$LOG_TEXT" "$WF_TEXT"; do
+        if grep -aqF -- "$needle" "$CAPTURE_BIN"; then
+            echo "FAIL: self-test code '$needle' found in $CAPTURE_BIN" >&2
+            fail=1
+        fi
+    done
+    [ "$fail" -eq 0 ] || return 1
+
+    echo "OK: $CAPTURE_BIN holds no self-test code ($ARCH)"
+}
+
+# boot KERNEL LOG TEL: run one kernel, console to LOG, auditor stream to TEL.
+boot() {
+    local kernel="$1" log="$2" tel="$3"
+    # The brace group hides bash's "Aborted" job message: x86 QEMU can abort
+    # under -no-reboot, and the logs decide the verdict, not the signal.
+    : > "$log"
+    : > "$tel"
+    case "$ARCH" in
+        x86)
+            { timeout "$TIMEOUT" qemu-system-i386 \
+                -kernel "$kernel" -initrd "$INITRD" \
+                -display none -monitor none -no-reboot \
+                -serial "file:$log" -serial "file:$tel" \
+                > /dev/null 2>&1 < /dev/null; } 2> /dev/null
+            ;;
+        arm)
+            timeout "$TIMEOUT" qemu-system-arm \
+                -M versatilepb \
+                -kernel "$kernel" -initrd "$INITRD" \
+                -nographic \
+                -serial "file:$log" -serial "file:$tel" \
+                > /dev/null 2>&1 < /dev/null
+            ;;
+    esac
+}
+
+check_boot() {
+    local cap_log="$LOGDIR/capture_${ARCH}_capture.log"
+    local cap_tel="$LOGDIR/capture_${ARCH}_capture.bin"
+    local tst_log="$LOGDIR/capture_${ARCH}_test.log"
+    local tst_tel="$LOGDIR/capture_${ARCH}_test.bin"
+    local needle
+
+    mkdir -p "$LOGDIR"
+    boot "$CAPTURE_BIN" "$cap_log" "$cap_tel"
+    boot "$TEST_BIN" "$tst_log" "$tst_tel"
+
+    for needle in "boot self-tests: disabled (capture build)" "user_init_task ready"; do
+        if ! grep -aqF -- "$needle" "$cap_log"; then
+            echo "FAIL: '$needle' not in $cap_log" >&2
+            fail=1
+        fi
+    done
+    if grep -aqE "$FORBID_PATTERN" "$cap_log"; then
+        echo "FAIL: $cap_log matches $(grep -aoE "$FORBID_PATTERN" "$cap_log" | head -1)" >&2
         fail=1
     fi
-done
-[ "$fail" -eq 0 ] || exit 1
 
-for needle in "$SYMBOL" "$LOG_TEXT" "$WF_TEXT"; do
-    if ! grep -aqF -- "$needle" "$TEST_BIN"; then
-        echo "FAIL: instrument cannot see self-test code: '$needle' not in $TEST_BIN" >&2
+    # Positive control for the log path: the test boot must show its self-test.
+    if ! grep -aqF -- "Fault telemetry test: 2 records emitted" "$tst_log"; then
+        echo "FAIL: instrument cannot see self-test output: marker not in $tst_log" >&2
         fail=1
     fi
-done
-[ "$fail" -eq 0 ] || exit 1
 
-for needle in "$SYMBOL" "$LOG_TEXT" "$WF_TEXT"; do
-    if grep -aqF -- "$needle" "$CAPTURE_BIN"; then
-        echo "FAIL: self-test code '$needle' found in $CAPTURE_BIN" >&2
+    if ! python3 scripts/check_capture_stream.py "$cap_tel" --expect clean; then
+        echo "FAIL: $cap_tel is not a clean stream" >&2
         fail=1
     fi
-done
-[ "$fail" -eq 0 ] || exit 1
+    if ! python3 scripts/check_capture_stream.py "$tst_tel" --expect staged; then
+        echo "FAIL: $tst_tel is not a staged stream (positive control)" >&2
+        fail=1
+    fi
+    [ "$fail" -eq 0 ] || return 1
 
-echo "OK: $CAPTURE_BIN holds no self-test code ($ARCH)"
+    echo "OK: $ARCH capture boot is clean and the test boot is staged"
+}
+
+check_binaries || exit 1
+check_boot || exit 1

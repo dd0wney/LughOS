@@ -147,22 +147,22 @@ instruction-following, not diagnosis.
   `fault_pc`) to its scenario and expected outcome. The encoder's input loader never
   opens the manifest; only the evaluation step joins the two.
 
-**Open: synthetic records in the current tree.** `test_fault_telemetry()`
-(`kernel/main.c:297`) runs on every boot (`kernel/main.c:1869`) and emits two
-synthetic records (`fault_pc` `0xDEAD0000` and `0xCAFE0000`). On the wire they are
-indistinguishable from real aborts, so every capture holds two fabricated faults and
-no label says so. The other boot self-tests have the same shape for their own record
-types; `test_ipc_enforcement()` provokes DENY records by design, per its comment.
+**Decided 2026-12-15: training captures come from the capture build
+(`make capture-<arch>`).** `test_fault_telemetry()` (`kernel/main.c:297`) runs on
+every boot of the test build and emits two synthetic records (`fault_pc`
+`0xDEAD0000` and `0xCAFE0000`). On the wire they are indistinguishable from real
+aborts. The other boot self-tests have the same shape for their own record types.
+`test_ipc_enforcement()` provokes DENY records by design, per its comment. The
+capture build omits all the boot self-tests, so its stream holds only real events
+for every record type and needs no format change. The design is in
+[2026-12-15-capture-build-design.md](2026-12-15-capture-build-design.md). In the
+test build, the domain edge 0→1 is test pollution. It is not declared policy.
 
-| Option | For | Against |
-|--------|-----|---------|
-| Training captures come from a build without the boot self-tests | Stream holds only real events, for every record type; no format change | Needs a build flag; the C emit path is exercised only in `make test` |
-| Self-tests write manifest entries for the records they provoke | Keeps one build; follows the rule | Every self-test needs a manifest writer, and a missed one corrupts the stream silently |
-| In-band marker (for example `priority = 1`) | Smallest change | Puts a label in the input, which this rule forbids |
-
-Recommendation: the first option. It fixes every record type at once, and the
-failure it risks (an untested emit path in capture builds) is visible, where the
-second option's failure is silent. Not yet decided.
+Rejected options: self-tests that write manifest entries (a missed writer corrupts
+the stream silently) and an in-band marker such as `priority = 1` (it puts a label
+in the input, which this rule forbids). The cost of the chosen option is that the C
+emit path runs only in the test build. The capture check script boots the test
+build as the positive control for that path.
 
 ## Files changed
 
