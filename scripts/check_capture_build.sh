@@ -22,6 +22,8 @@ CAPTURE_BIN="${CAPTURE_BIN:-build/$ARCH/lughos-capture.bin}"
 TEST_BIN="${TEST_BIN:-build/$ARCH/lughos.bin}"
 SYMBOL="test_fault_telemetry"
 LOG_TEXT="Testing auditor_fault() emit path"
+# A string from a different self-test, so one removed test cannot hide the rest.
+WF_TEXT="Workflow tests: %d/6 passed"
 
 fail=0
 
@@ -33,7 +35,7 @@ for bin in "$TEST_BIN" "$CAPTURE_BIN"; do
 done
 [ "$fail" -eq 0 ] || exit 1
 
-for needle in "$SYMBOL" "$LOG_TEXT"; do
+for needle in "$SYMBOL" "$LOG_TEXT" "$WF_TEXT"; do
     if ! grep -aqF -- "$needle" "$TEST_BIN"; then
         echo "FAIL: instrument cannot see self-test code: '$needle' not in $TEST_BIN" >&2
         fail=1
@@ -41,7 +43,7 @@ for needle in "$SYMBOL" "$LOG_TEXT"; do
 done
 [ "$fail" -eq 0 ] || exit 1
 
-for needle in "$SYMBOL" "$LOG_TEXT"; do
+for needle in "$SYMBOL" "$LOG_TEXT" "$WF_TEXT"; do
     if grep -aqF -- "$needle" "$CAPTURE_BIN"; then
         echo "FAIL: self-test code '$needle' found in $CAPTURE_BIN" >&2
         fail=1

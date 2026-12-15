@@ -221,7 +221,7 @@ endif
 
 capture-x86:
 ifeq ($(X86_TOOLCHAIN_AVAILABLE),1)
-	@$(MAKE) user_x86 capture-guard $(X86_CAPTURE_BIN)
+	@$(MAKE) user_x86 $(X86_CAPTURE_BIN)
 else
 	@echo "Error: X86 toolchain not available"
 	@exit 1
@@ -229,7 +229,7 @@ endif
 
 capture-arm:
 ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
-	@$(MAKE) user_arm capture-guard $(ARM_CAPTURE_BIN)
+	@$(MAKE) user_arm $(ARM_CAPTURE_BIN)
 else
 	@echo "Error: ARM toolchain not available"
 	@exit 1
@@ -280,12 +280,14 @@ $(ARM_BIN): $(ARM_OBJS) $(ARM_USER_OBJ)
 	@echo "Checking binary for security issues..."
 	@objdump -d $@ | grep -i "mov.*sp.*r" || echo "No stack exec vulnerabilities found"
 
-$(X86_CAPTURE_BIN): $(X86_CAPTURE_OBJS) $(X86_USER_OBJ)
+# capture-guard is order-only: it must run, but its timestamp must not
+# force a relink. Order-only also keeps it ahead of the link under -j.
+$(X86_CAPTURE_BIN): $(X86_CAPTURE_OBJS) $(X86_USER_OBJ) | capture-guard
 	@mkdir -p $(X86_OUT)
 	$(X86_LD) $(X86_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built x86 capture kernel: $@"
 
-$(ARM_CAPTURE_BIN): $(ARM_CAPTURE_OBJS) $(ARM_USER_OBJ)
+$(ARM_CAPTURE_BIN): $(ARM_CAPTURE_OBJS) $(ARM_USER_OBJ) | capture-guard
 	@mkdir -p $(ARM_OUT)
 	$(ARM_LD) $(ARM_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built ARM capture kernel: $@"
@@ -297,8 +299,10 @@ $(RISCV_BIN): $(RISCV_OBJS) $(RISCV_USER_OBJ)
 	@echo "Checking binary for security issues..."
 	@objdump -d $@ | grep -i "^.*sp" || echo "No stack exec vulnerabilities found"
 
-# These must come before the generic rules so make prefers the capture
-# pattern for kernel/main.capture.<arch>.o.
+# The generic rule %.x86.o: %.c cannot build kernel/main.capture.x86.o,
+# because it would need kernel/main.capture.c, which does not exist. So
+# make falls to these rules whatever the order. They sit first only as a
+# precaution.
 %.capture.x86.o: %.c
 	./scripts/fix_toolchain_paths.sh $(X86_CC) $(X86_CFLAGS) -DLUGH_CAPTURE_BUILD -c $< -o $@
 
