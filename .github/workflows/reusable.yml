@@ -347,11 +347,14 @@ jobs:
               *) echo "::error::unsupported architecture '$arch'"; exit 1 ;;
             esac
             if ./scripts/check_capture_build.sh "$arch"; then
-              echo "- capture build ${arch}: passed" >> test-logs/test-summary.md
+              line="- capture build ${arch}: passed"
             else
-              echo "- capture build ${arch}: failed" >> test-logs/test-summary.md
+              line="- capture build ${arch}: failed"
               failed=$((failed + 1))
             fi
+            # The earlier step already copied the summary file to
+            # GITHUB_STEP_SUMMARY, so these lines go to both.
+            echo "$line" | tee -a test-logs/test-summary.md >> "$GITHUB_STEP_SUMMARY"
           done
           if [ "${failed}" -ne 0 ]; then
             echo "::error::${failed} capture check(s) failed"

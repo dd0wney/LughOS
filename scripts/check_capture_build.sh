@@ -4,6 +4,8 @@
 # Usage: scripts/check_capture_build.sh ARCH   (ARCH = x86 or arm)
 # Env:   CAPTURE_BIN, TEST_BIN override the default binary paths.
 #        LUGHOS_TEST_TIMEOUT sets the per-boot limit (default 40s).
+#        SKIP_BINARY_CHECK=1 skips the binary check. Only the negative proof
+#        of the boot check uses it (see check_boot). Never set it in CI.
 # Exit:  0 = all checks pass, 1 = a check failed, 2 = unsupported ARCH.
 #
 # This script does not call make. The CI test job has no cross toolchain,
@@ -67,9 +69,10 @@ check_binaries() {
     echo "OK: $CAPTURE_BIN holds no self-test code ($ARCH)"
 }
 
-# boot KERNEL LOG TEL: run one kernel, console to LOG, auditor stream to TEL.
+# boot KERNEL LOG TEL ERR: run one kernel, console to LOG, auditor stream to
+# TEL, QEMU stderr to ERR.
 boot() {
-    local kernel="$1" log="$2" tel="$3"
+    local kernel="$1" log="$2" tel="$3" err="$4"
     # The brace group hides bash's "Aborted" job message: x86 QEMU can abort
     # under -no-reboot, and the logs decide the verdict, not the signal.
     : > "$log"
@@ -80,7 +83,7 @@ boot() {
                 -kernel "$kernel" -initrd "$INITRD" \
                 -display none -monitor none -no-reboot \
                 -serial "file:$log" -serial "file:$tel" \
-                > /dev/null 2>&1 < /dev/null; } 2> /dev/null
+                > /dev/null 2> "$err" < /dev/null; } 2> /dev/null
             ;;
         arm)
             timeout "$TIMEOUT" qemu-system-arm \
@@ -88,7 +91,7 @@ boot() {
                 -kernel "$kernel" -initrd "$INITRD" \
                 -nographic \
                 -serial "file:$log" -serial "file:$tel" \
-                > /dev/null 2>&1 < /dev/null
+                > /dev/null 2> "$err" < /dev/null
             ;;
     esac
 }
@@ -101,8 +104,10 @@ check_boot() {
     local needle
 
     mkdir -p "$LOGDIR"
-    boot "$CAPTURE_BIN" "$cap_log" "$cap_tel"
-    boot "$TEST_BIN" "$tst_log" "$tst_tel"
+    local cap_err="$LOGDIR/capture_${ARCH}_capture.qemu.err"
+    local tst_err="$LOGDIR/capture_${ARCH}_test.qemu.err"
+    boot "$CAPTURE_BIN" "$cap_log" "$cap_tel" "$cap_err"
+    boot "$TEST_BIN" "$tst_log" "$tst_tel" "$tst_err"
 
     for needle in "boot self-tests: disabled (capture build)" "user_init_task ready"; do
         if ! grep -aqF -- "$needle" "$cap_log"; then
@@ -129,10 +134,27 @@ check_boot() {
         echo "FAIL: $tst_tel is not a staged stream (positive control)" >&2
         fail=1
     fi
-    [ "$fail" -eq 0 ] || return 1
+    if [ "$fail" -ne 0 ]; then
+        # A QEMU start-up error explains an empty log, so show it.
+        local err
+        for err in "$cap_err" "$tst_err"; do
+            if [ -s "$err" ]; then
+                echo "--- QEMU stderr: $err" >&2
+                cat "$err" >&2
+            fi
+        done
+        return 1
+    fi
 
     echo "OK: $ARCH capture boot is clean and the test boot is staged"
 }
 
-check_binaries || exit 1
+# The binary check fails first when CAPTURE_BIN is a test binary, so it
+# hides the boot check from the negative proof. SKIP_BINARY_CHECK=1 lets the
+# proof reach the boot check. It is for that proof only.
+if [ "${SKIP_BINARY_CHECK:-0}" = "1" ]; then
+    echo "WARNING: SKIP_BINARY_CHECK=1, the binary check is OFF. Use this only to prove the boot check can fail." >&2
+else
+    check_binaries || exit 1
+fi
 check_boot || exit 1

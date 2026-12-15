@@ -24,11 +24,14 @@ CAFE_OP = 0xCAFE0000
 REAL_OP = 0x00010234
 
 
-def make_record(rec_type, operation=0, magic=MAGIC):
+TASK_PARENT_NONE = 0xFFFFFFFF
+
+
+def make_record(rec_type, operation=0, magic=MAGIC, checksum=0):
     return struct.pack(RECORD_FMT,
         magic, VERSION, rec_type, 1000,
         0, 0, 0, 0,
-        operation, 0, b"\x00" * 16)
+        operation, checksum, b"\x00" * 16)
 
 
 def dead_fault():
@@ -43,8 +46,9 @@ def domain_edge():
     return make_record(REC_DOMAIN_EDGE)
 
 
-def task_create():
-    return make_record(REC_TASK_CREATE)
+def task_create(task_id=1, parent=TASK_PARENT_NONE):
+    """TASK_CREATE as the kernel emits it: operation = task_id, checksum = parent."""
+    return make_record(REC_TASK_CREATE, operation=task_id, checksum=parent)
 
 
 def run_check(stream, expect):
@@ -74,19 +78,26 @@ def test_clean_stream_passes():
 
 
 def test_dead_fault_fails_clean():
-    expect_rc(dead_fault(), "clean", 1)
+    expect_rc(task_create() + dead_fault(), "clean", 1)
 
 
 def test_cafe_fault_fails_clean():
-    expect_rc(cafe_fault(), "clean", 1)
+    expect_rc(task_create() + cafe_fault(), "clean", 1)
 
 
 def test_domain_edge_fails_clean():
-    expect_rc(domain_edge(), "clean", 1)
+    expect_rc(task_create() + domain_edge(), "clean", 1)
 
 
 def test_real_fault_is_clean():
-    expect_rc(make_record(REC_FAULT, operation=REAL_OP), "clean", 0)
+    expect_rc(task_create() + make_record(REC_FAULT, operation=REAL_OP), "clean", 0)
+
+
+def test_no_backfill_fails_clean():
+    # Records exist but not the kernel_task backfill: the auditor path
+    # cannot be shown to work for this boot.
+    out = expect_rc(task_create(task_id=2), "clean", 1)
+    assert "no kernel_task backfill" in out, out
 
 
 def test_empty_file_fails_clean():
@@ -100,7 +111,8 @@ def test_trailing_partial_record_ignored():
 
 
 def test_bad_magic_fails():
-    bad = make_record(REC_TASK_CREATE, magic=0)
+    bad = make_record(REC_TASK_CREATE, operation=1,
+                      checksum=TASK_PARENT_NONE, magic=0)
     for expect in ("clean", "staged"):
         out = expect_rc(bad, expect, 1)
         assert "magic" in out, out
@@ -120,6 +132,7 @@ TESTS = [
     test_cafe_fault_fails_clean,
     test_domain_edge_fails_clean,
     test_real_fault_is_clean,
+    test_no_backfill_fails_clean,
     test_empty_file_fails_clean,
     test_trailing_partial_record_ignored,
     test_bad_magic_fails,

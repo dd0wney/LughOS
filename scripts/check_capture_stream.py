@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Classify a LughOS telemetry capture as clean or staged.
 
-A clean capture has at least one record and no staged record.
+A clean capture has the kernel_task backfill record and no staged record.
+The backfill is the TASK_CREATE that task_emit_kernel_create_event() emits
+first on each boot. Its presence shows the auditor path worked for this boot.
 A staged capture has a FAULT 0xDEAD0000, a FAULT 0xCAFE0000, and a
 DOMAIN_EDGE. These come from the self-test, not from real traffic.
 
@@ -15,8 +17,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from read_telemetry import MAGIC, RECORD_SIZE, parse_record  # noqa: E402
+from read_telemetry import MAGIC, RECORD_SIZE, TASK_PARENT_NONE, parse_record  # noqa: E402
 
+REC_TASK_CREATE = 4
 REC_DOMAIN_EDGE = 8
 REC_FAULT = 9
 
@@ -72,6 +75,14 @@ def fingerprint(record):
     return None
 
 
+def is_kernel_backfill(record):
+    """True for TASK_CREATE of task 1 with no parent (operation = task_id,
+    checksum = parent)."""
+    return (record["type"] == REC_TASK_CREATE
+            and record["operation"] == 1
+            and record["checksum"] == TASK_PARENT_NONE)
+
+
 def staged_records(records):
     """Return the records that match a staged fingerprint."""
     return [r for r in records if fingerprint(r) is not None]
@@ -95,14 +106,18 @@ def main():
 
     staged = staged_records(records)
 
+    has_backfill = any(is_kernel_backfill(r) for r in records)
+
     if args.expect == "clean":
-        met = not staged
+        met = not staged and has_backfill
     else:
         missing = STAGED_FINGERPRINTS - {fingerprint(r) for r in staged}
         met = not missing
 
     verdict = "PASS" if met else "FAIL"
     detail = ""
+    if args.expect == "clean" and not has_backfill:
+        detail = ", no kernel_task backfill"
     if args.expect == "staged" and not met:
         # Name the absent fingerprint: it points at the self-test or the
         # serial path that failed to reach the capture.
