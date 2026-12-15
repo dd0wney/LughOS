@@ -372,11 +372,15 @@ jobs:
               failed=$((failed + 1))
             fi
             # Negative control: a test binary as CAPTURE_BIN must exit 1. The
-            # binary check fails first, so this costs no boot time.
-            CAPTURE_BIN="build/${arch}/lughos.bin" ./scripts/check_capture_build.sh "$arch" > /dev/null 2>&1
-            rc=$?
-            if [ "$rc" -ne 1 ]; then
-              record "- capture check negative control ${arch}: failed"
+            # binary check fails first, so this costs no boot time. The step
+            # shell runs with -e, and this call is meant to exit 1, so the
+            # `|| rc=$?` keeps that expected failure from ending the step.
+            rc=0
+            CAPTURE_BIN="build/${arch}/lughos.bin" ./scripts/check_capture_build.sh "$arch" > /dev/null 2>&1 || rc=$?
+            if [ "$rc" -eq 1 ]; then
+              record "- capture check negative control ${arch}: passed"
+            else
+              record "- capture check negative control ${arch}: failed (exit ${rc}, want 1)"
               failed=$((failed + 1))
             fi
           done
