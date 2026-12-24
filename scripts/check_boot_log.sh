@@ -24,10 +24,11 @@ REQUIRED_LINES=(
     "NNG pattern tests: PASS"
     "Update test PASS"
     # The user program after the tests. It prints, may not send a privileged
-    # message, and exits, so all three system calls went in and came back.
+    # message, and exits. Then the kernel must get the CPU back.
     "Hello from LughOS user mode!"
     "User IPC: op=0x00000200 denied"
     "SYS_EXIT: task="
+    "ended, the kernel continues"
 )
 
 # x86 isr.c, ARM abort_diag.c, ARM exceptions.S (EXC:<code>) and assert.c, and

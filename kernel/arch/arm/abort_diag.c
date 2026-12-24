@@ -33,14 +33,28 @@
  * relying on any user-mode mapping. If log_message itself faulted we'd
  * recurse into the abort handler — kept it linear and simple.
  *
- * After we dump, control returns to the assembly stub which prints
- * "EXC:P\n" / "EXC:D\n" and busy-loops, preserving the existing
- * "panic stops the kernel" semantics. Telemetry emission (AUDITOR_REC_FAULT)
- * added in Phase 4 F3. Replacing the busy-loop with a graceful task-terminate
- * path is deferred to a later phase. */
+ * After we dump, control returns to the assembly stub. It calls
+ * arm_end_user_task for a fault of a user program, and otherwise prints
+ * "EXC:P\n" / "EXC:D\n" and busy-loops. */
 
 #include "lugh.h"
 #include "auditor.h"
+
+/* Called in SVC mode, on the kernel stack of the task. */
+void arm_end_user_task(void)
+{
+    task_end_current(TASK_EXIT_FAULT);
+}
+
+/* fault_pc = the undefined instruction, spsr = SPSR_und */
+void arm_undef_diagnose(uint32_t fault_pc, uint32_t spsr)
+{
+    log_message(LOG_FATAL,
+        "UNDEF: pc=0x%X spsr=0x%X mode=0x%X task=%u\n",
+        fault_pc, spsr, spsr & 0x1Fu,
+        (current_task != NULL) ? current_task->task_id : 0u);
+    auditor_fault(fault_pc, 0u, 0u, spsr, AUDITOR_FAULT_UNDEF);
+}
 
 void arm_pabort_diagnose(uint32_t fault_pc, uint32_t spsr)
 {

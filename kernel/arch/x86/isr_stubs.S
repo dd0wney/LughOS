@@ -120,16 +120,7 @@ isr_common:
     cld                     /* user code may have set the direction flag */
 
     pushl %esp              /* arg0: struct regs * */
-    call do_exception       /* never returns — calls cpu_halt() */
-    addl $4, %esp           /* unreachable; keeps stack accounting correct */
-
-    popl %gs
-    popl %fs
-    popl %es
-    popl %ds
-    popa
-    addl $8, %esp           /* discard int_no and err_code */
-    iret
+    call do_exception       /* ends the user task or halts; never returns */
 
 /* ─── Common IRQ dispatcher ──────────────────────────────────────────── */
 

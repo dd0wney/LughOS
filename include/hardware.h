@@ -15,7 +15,7 @@ int hw_detect(void);
 void hw_init(void);
 
 // CPU operations
-void cpu_halt(void); // Halt CPU completely
+void cpu_halt(void) __attribute__((noreturn)); // Halt CPU completely
 
 // Hardware-specific memory management operations
 void hw_enable_memory_protection(void);

@@ -1,7 +1,8 @@
 /* ARM exception entry stubs.
  *
- * IRQ has a real save/restore/dispatch path. Everything else is a panic
- * stub that writes a single-letter code to PL011 UART0 (`EXC:X\n`) and
+ * IRQ has a real save/restore/dispatch path. U, P and D end the user task
+ * that caused them. Everything else, and U, P and D from the kernel, is a
+ * panic that writes a single-letter code to PL011 UART0 (`EXC:X\n`) and
  * busy-loops. The panic path does direct MMIO with no function calls —
  * advisor caveat: a panic that re-enters the broken layer (log_message →
  * serial_write → fault) gives you nothing.
@@ -20,10 +21,17 @@
 #define PL011_DR 0x101F1000      @ UART0 data register on versatilepb
 
 @ ── Panic stubs ───────────────────────────────────────────────────
+@ Undefined instruction. LR_und is the address after it, and an instruction
+@ has 2 bytes in Thumb state.
 .global arm_undef_panic
 arm_undef_panic:
-    mov r0, #'U'
-    b   _arm_panic_print
+    mrs   r1, spsr                  @ r1 = SPSR_und (pre-fault CPSR)
+    sub   r0, lr, #4                @ r0 = faulting instruction VA
+    tst   r1, #0x20                 @ T bit
+    addne r0, r0, #2
+    bl    arm_undef_diagnose        @ C: dumps "UNDEF: pc=... spsr=..."
+    mov   r0, #'U'
+    b     _arm_fault_end
 
 .global arm_svc_panic
 arm_svc_panic:
@@ -32,9 +40,8 @@ arm_svc_panic:
 
 @ Prefetch abort — capture fault PC + SPSR, dump via C helper, then loop.
 @ Phase 4 F2 instrumentation: the EXC:P from the user_hello regression
-@ now arrives with diagnostic info (faulting VA + pre-fault CPSR) so the
-@ Phase 4 F3 graceful handler has the data it needs to decide who to
-@ terminate. On ARMv5 the faulting instruction's address is LR_abt - 4.
+@ now arrives with diagnostic info (faulting VA + pre-fault CPSR).
+@ On ARMv5 the faulting instruction's address is LR_abt - 4.
 .global arm_pabort_panic
 arm_pabort_panic:
     sub  r0, lr, #4                 @ r0 = faulting instruction VA
@@ -43,14 +50,12 @@ arm_pabort_panic:
     @ boot_arm.S set ABT SP at 0xE0000 with 64 KB headroom.
     bl   arm_pabort_diagnose        @ C: dumps "PABORT: pc=... cpsr=..."
     mov  r0, #'P'
-    b    _arm_panic_print
+    b    _arm_fault_end
 
 @ Data abort — same idea but the fault VA is in DFAR (Data Fault
 @ Address Register, CP15 c6,c0,0) and the status in DFSR (c5,c0,0).
 @ LR_abt for data abort points past the faulting instruction +8 (ARMv5),
-@ so the load-pair format is slightly different. Telemetry emission
-@ (AUDITOR_REC_FAULT) added in Phase 4 F3. A graceful handler is
-@ deferred to a later phase.
+@ so the load-pair format is slightly different.
 .global arm_dabort_panic
 arm_dabort_panic:
     sub  r0, lr, #8                 @ r0 = faulting instruction VA
@@ -59,7 +64,7 @@ arm_dabort_panic:
     mrs  r3, spsr                   @ r3 = SPSR_abt (pre-fault CPSR)
     bl   arm_dabort_diagnose        @ C: dumps full diagnosis
     mov  r0, #'D'
-    b    _arm_panic_print
+    b    _arm_fault_end
 
 .global arm_reserved_panic
 arm_reserved_panic:
@@ -70,6 +75,18 @@ arm_reserved_panic:
 arm_fiq_panic:
     mov r0, #'F'
     b   _arm_panic_print
+
+@ The end of each fault that a user program can cause. r0 = the code letter.
+@ A fault of a user program ends only its task. SP_svc is the kernel stack of
+@ that task, and the kernel had nothing in progress on it. The state of the
+@ kernel after a fault of its own is unknown, so that stops the system.
+_arm_fault_end:
+    mrs  r1, spsr
+    and  r1, r1, #0x1F
+    cmp  r1, #0x10                  @ USR mode
+    bne  _arm_panic_print
+    msr  cpsr_c, #0xD3              @ SVC mode, I=1, F=1
+    bl   arm_end_user_task          @ C: never returns
 
 _arm_panic_print:
     @ Print "EXC:<code>\n" to PL011 UART0. 32-bit writes; the low byte

@@ -95,36 +95,18 @@ void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) 
             }
             /* Drain the auditor ring so the MSG record we just pushed
              * reaches UART1 promptly. Without this, user IPC traffic
-             * sits in the ring until process_events() runs from the
-             * kernel idle loop — which on SYS_EXIT never happens
-             * before QEMU terminates. Track A's preemptive scheduler
-             * will drain on every tick; until then, drain inline. */
+             * sits in the ring until the program ends and the kernel
+             * idle loop runs. Track A's preemptive scheduler will
+             * drain on every tick; until then, drain inline. */
             auditor_tick();
             break;
         }
             
         case SYS_EXIT:
-            /* Phase 3 A3 — mark the calling task TERMINATED and drop it
-             * from the scheduler. The actual transition away from the
-             * user-mode PC waits on A4's context switch; until then we
-             * return from the syscall and the user code falls into
-             * crt0's `b 1b` safety loop. */
             log_message(LOG_INFO,
                 "SYS_EXIT: task=%u exit_code=%d",
                 (caller != NULL) ? caller->task_id : 0u, (int)arg1);
-            if (caller != NULL) {
-                /* J4: TASK_EXIT telemetry — emit BEFORE the state
-                 * transition so the caller's task_id is still
-                 * unambiguous (the scheduler hasn't yet retired
-                 * the slot, and parent_task_id is still readable
-                 * for cross-correlation). */
-                auditor_task_exit(caller->task_id, (int)arg1);
-                caller->state = TASK_TERMINATED;
-                if (rr_scheduler.remove_task) {
-                    rr_scheduler.remove_task(caller->task_id);
-                }
-            }
-            break;
+            task_end_current((int)arg1);
 
         case SYS_CREATE_TASK: {
             /* arg1 = user VA of a task_t spec. Bounds-check, copy into

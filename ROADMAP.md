@@ -7,7 +7,7 @@
 | Area | Exists | Does not exist yet |
 | :--- | :--- | :--- |
 | **Proof-carrying services** | LughOS follows the NASA Power of Ten and SEI CERT C rules. Goo has `--check-fpga`, a source check for heap allocation and unbounded loops | The symbol check for `noalloc` and `nopanic` on the optimised object. `extern "C"` and a freestanding target in Goo. Any service written in Goo |
-| **Isolation** | User mode and system calls on x86 and ARM. The MMU keeps user programs out of kernel memory. One small test program runs in user space | Services in user space: they link into the kernel image today |
+| **Isolation** | User mode and system calls on x86 and ARM. The MMU keeps user programs out of kernel memory. A program that causes a CPU exception ends alone, and the kernel continues. One small test program runs in user space | Services in user space: they link into the kernel image today |
 | **The time machine** | Goo's `--sim` replays goroutine schedules from a seed and detects deadlocks. It can inject two faults: a spurious wake-up and a failed thread start | Lost or damaged messages, clock skew, and swap faults. `--sim` refuses the `far` network layer, although its transport is already replaceable (`goo_far_transport_ops`) |
 | **Laws for AI agents** | Four capability bits, which a child task can only narrow. Domain rules that are sealed at boot | Time limits, revocation, and human grants |
 | **Live swap** | Workflow engine with undo steps. Swap hooks in the scheduler and storage interfaces | A real swap: the hooks are empty and nothing calls them |
@@ -16,7 +16,6 @@
 
 ## Known defects
 
-* **A fault in a user program stops the whole system.** On x86 and ARM the kernel reports the fault and halts. It does not end the task and continue.
 * **RISC-V: the boot never reaches the tests.** The console prints empty `[LOG]` lines. CI checks only that the kernel builds.
 * **ARM: nothing guards the space between the kernel image and the exception stacks.** About 40 KB is left below `0xC0000`, and the linker script has no `ASSERT` for it.
 
