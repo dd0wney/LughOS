@@ -20,7 +20,7 @@
 #     ./scripts/run_unit_tests.sh <x86|arm|riscv>
 #
 # Exit status:
-#   0  the architecture booted and reached the marker
+#   0  the architecture booted and every self-test passed
 #   1  it did not, or the kernel image is absent
 #   2  the architecture is not exercised (see the riscv note below)
 #
@@ -39,13 +39,6 @@ NC='\033[0m'
 
 ARCH="${1:-x86}"
 TIMEOUT="${LUGHOS_TEST_TIMEOUT:-40}"
-
-# The last line a healthy boot prints. Reaching it means every test group
-# ran, because test_update_system is the final one in kmain.
-REQUIRE_PATTERN="Update test PASS"
-
-# Any of these means the boot went wrong even if the marker appeared.
-FORBID_PATTERN="EXCEPTION [0-9]+|PANIC|DABORT:|PABORT:|tests: 0/"
 
 mkdir -p test-logs
 REPORT="test-logs/unit_test_report_${ARCH}.md"
@@ -108,18 +101,10 @@ case "${ARCH}" in
         ;;
 esac
 
-# QEMU's exit status is deliberately ignored: the kernel idles, so timeout
-# always kills it and always returns 124. The log decides.
+# QEMU's exit status is deliberately ignored: a healthy boot gives 124 on ARM
+# (timeout) and 134 on x86 (see check_boot_log.sh). The log decides.
 verdict=0
-reason=""
-
-if ! grep -aqE "${REQUIRE_PATTERN}" "${LOG}"; then
-    verdict=1
-    reason="did not reach '${REQUIRE_PATTERN}'"
-elif grep -aqE "${FORBID_PATTERN}" "${LOG}"; then
-    verdict=1
-    reason="found $(grep -aoE "${FORBID_PATTERN}" "${LOG}" | head -1)"
-fi
+reason=$(./scripts/check_boot_log.sh "${LOG}" "${KERNEL}") || verdict=1
 
 # Surface each test group's tally so a partial failure is visible.
 grep -aE "tests: [0-9]+/[0-9]+|tests: PASS|Update test" "${LOG}" \
@@ -132,9 +117,13 @@ if [ ${verdict} -eq 0 ]; then
     exit 0
 fi
 
-echo -e "${RED}✗ ${ARCH} failed: ${reason}${NC}"
-echo "" >> "${REPORT}"
-echo "- ❌ kernel_boot: ${reason}" >> "${REPORT}"
+echo -e "${RED}✗ ${ARCH} failed:${NC}"
+printf '%s\n' "${reason}"
+{
+    echo ""
+    echo "- ❌ kernel_boot"
+    printf '%s\n' "${reason}" | sed 's/^/    - /'
+} >> "${REPORT}"
 echo "Last lines of ${LOG}:"
 tail -n 15 "${LOG}"
 exit 1
