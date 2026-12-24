@@ -881,24 +881,36 @@ static void test_message_queue(void) {
         }
     }
 
-    /* Subtest 4: one changed payload bit in the queue is reported at the pop */
+    /* Subtest 4: a message with one changed payload bit is reported and
+     * discarded. It must not reach the caller, and it must not block the
+     * message behind it. */
     {
         int push_rc;
-        int rc;
+        int damaged_rc;
+        int next_rc;
+        uint32_t leaked;
         queue_init(&test_queue);
-        make_queue_message(&in, PRIORITY_LOW, 1u);
+        make_queue_message(&in, PRIORITY_HIGH, 1u);
         push_rc = queue_push(&test_queue, &in);
+        make_queue_message(&in, PRIORITY_LOW, 2u);
+        push_rc |= queue_push(&test_queue, &in);
         test_queue.messages[0].payload[0] =
             (char)(test_queue.messages[0].payload[0] ^ 1);
-        rc = queue_pop(&test_queue, &out);
-        if (push_rc == 0 && rc == -2) {
+
+        make_queue_message(&out, PRIORITY_LOW, 77u);
+        damaged_rc = queue_pop(&test_queue, &out);
+        leaked = out.operation;
+        next_rc = queue_pop(&test_queue, &out);
+        if (push_rc == 0 && damaged_rc == -2 && leaked == 77u &&
+            next_rc == 0 && out.operation == 2u && test_queue.count == 0) {
             log_message(LOG_INFO,
-                "Queue test 4 PASS: damaged message reported\n");
+                "Queue test 4 PASS: damaged message discarded, next one delivered\n");
             pass++;
         } else {
             log_message(LOG_ERROR,
-                "Queue test 4 FAIL: push=%d pop=%d (expected 0, -2)\n",
-                push_rc, rc);
+                "Queue test 4 FAIL: push=%d damaged=%d out=%u next=%d operation=%u count=%d "
+                "(expected 0, -2, 77, 0, 2, 0)\n",
+                push_rc, damaged_rc, leaked, next_rc, out.operation, test_queue.count);
         }
     }
 
