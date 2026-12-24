@@ -340,8 +340,8 @@ jobs:
           fi
 
       # Reads the memory of the kernel from the host and compares it with the
-      # audit records: while the kernel runs on ARM, and after QEMU stops on
-      # x86. RISC-V does not boot far enough for this.
+      # audit records while the kernel runs. RISC-V does not boot far enough
+      # for this.
       - name: Test the witness
         env:
           ARCHITECTURES: ${{ inputs.architectures }}

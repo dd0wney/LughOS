@@ -101,8 +101,8 @@ case "${ARCH}" in
         ;;
 esac
 
-# QEMU's exit status is deliberately ignored: a healthy boot gives 124 on ARM
-# (timeout) and 134 on x86 (see check_boot_log.sh). The log decides.
+# QEMU's exit status is deliberately ignored: a healthy boot never ends, so it
+# is always the 124 of the timeout. The log decides.
 verdict=0
 reason=$(./scripts/check_boot_log.sh "${LOG}" "${KERNEL}") || verdict=1
 

@@ -110,8 +110,7 @@ def main(arch):
                 expect("bit outside the matrix", DISAGREE, "7 -> 31")
                 flip(edges + 4 * 7, 1 << 31)
 
-                # On x86 QEMU stops at the first system call (see ROADMAP.md).
-                if arch == "arm" and qemu.poll() is not None:
+                if qemu.poll() is not None:
                     failures.append("the kernel stopped, so this was not a live view")
 
                 flip(sealed, 1)
