@@ -3,8 +3,6 @@
 #include "hardware.h"
 #include "auditor.h"
 
-extern scheduler_ops_t rr_scheduler;
-
 /**
  * Output a byte to an I/O port
  * 
@@ -75,10 +73,6 @@ int hw_detect(void) {
  */
 void process_events(void) {
     auditor_tick();
-    if (rr_scheduler.schedule) {
-        uint32_t next_task_id = 0;
-        rr_scheduler.schedule(NULL, 0, &next_task_id);
-    }
 }
 
 /**
@@ -89,5 +83,8 @@ void process_events(void) {
 void cpu_idle(void) {
 #ifdef __i386__
     __asm__ volatile("sti; hlt");
+#elif defined(__arm__)
+    /* CP15 wait for interrupt. ARMv5 has no wfi instruction. */
+    __asm__ volatile("mcr p15, 0, %0, c7, c0, 4" : : "r"(0) : "memory");
 #endif
 }

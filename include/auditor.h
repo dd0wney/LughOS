@@ -21,9 +21,9 @@
 #define AUDITOR_REC_TASK_CREATE  4u  /* task spawned via create_task */
 #define AUDITOR_REC_CHAN_CREATE  5u  /* IPC channel created       */
 #define AUDITOR_REC_CHAN_CONNECT 6u  /* IPC channel connected     */
-#define AUDITOR_REC_TASK_EXIT    7u  /* task terminated via SYS_EXIT */
+#define AUDITOR_REC_TASK_EXIT    7u  /* task ended: SYS_EXIT or a fault */
 #define AUDITOR_REC_DOMAIN_EDGE  8u  /* domain matrix mutation    */
-#define AUDITOR_REC_FAULT        9u  /* ARM abort (prefetch/data) */
+#define AUDITOR_REC_FAULT        9u  /* CPU exception             */
 #define AUDITOR_REC_WORKFLOW    10u  /* durable-workflow step boundary */
 
 /* Fault subtypes — packed into the wire record's `protocol` byte.
@@ -32,6 +32,8 @@
 #define AUDITOR_FAULT_PABORT        0u  /* prefetch abort             */
 #define AUDITOR_FAULT_DABORT_READ   1u  /* data abort, read access    */
 #define AUDITOR_FAULT_DABORT_WRITE  2u  /* data abort, write access   */
+#define AUDITOR_FAULT_X86           3u  /* x86 exception from user mode */
+#define AUDITOR_FAULT_UNDEF         4u  /* ARM undefined instruction  */
 
 /* Fixed-size telemetry record emitted on COM2.
  * 44 bytes packed. Python struct format: '<IHHQBBBBII16s'
@@ -90,7 +92,7 @@
  *                JEPA encoder sees policy mutations as first-class
  *                events.
  *   FAULT:       priority=0, src_domain=task.domain & 0xFF (0 = no current_task),
- *                protocol=fault_subtype (AUDITOR_FAULT_PABORT/DABORT_READ/DABORT_WRITE),
+ *                protocol=fault_subtype (AUDITOR_FAULT_*),
  *                channel_id=0,
  *                operation=fault_pc (faulting instruction VA),
  *                checksum=dfar (Data Fault Address; 0 for prefetch),
@@ -98,9 +100,13 @@
  *                payload_hash[4..7]=spsr (pre-fault CPSR snapshot),
  *                payload_hash[8..11]=task_id (0 if no current_task),
  *                payload_hash[12..15]=zeros.
- *                Emitted synchronously (no ring) from arm_pabort_diagnose /
- *                arm_dabort_diagnose so the record lands before the panic
- *                busy-loop. Accesses current_task directly (declared extern
+ *                For AUDITOR_FAULT_X86, checksum=cr2 (0 if not a page
+ *                fault), payload_hash[0..3]=error code and
+ *                payload_hash[4..7]=vector.
+ *                Emitted synchronously (no ring) from the exception
+ *                handlers so the record lands before the task ends or the
+ *                kernel stops. A TASK_EXIT record with exit_code -1 follows
+ *                if the fault ended a user task. Accesses current_task directly (declared extern
  *                in lugh.h) — the abort site does not need to pass task
  *                context explicitly.
  *
@@ -127,7 +133,7 @@
  *   TASK_EXIT:   priority=0, src_domain=0, protocol=0, channel_id=0,
  *                operation=task_id, checksum=(uint32_t)exit_code,
  *                payload_hash[0..15]=zeros.
- *                Emitted synchronously from the SYS_EXIT syscall before
+ *                Emitted synchronously from task_end_current before
  *                the TASK_TERMINATED transition, so the caller's task_id
  *                is still queryable. Pairs with TASK_CREATE so the
  *                encoder can compute task lifetimes from telemetry alone.
@@ -227,7 +233,8 @@ void auditor_domain_edge(uint32_t src_domain,
  * domain           — full 32-bit security domain
  * priority         — task's scheduling priority (passed as int; clamped to uint8 on the wire)
  * kernel_stack_top — physical kernel stack TOP (0 if exceeded MAX_RUNNABLE)
- * exit_code        — caller-supplied SYS_EXIT argument
+ * exit_code        — SYS_EXIT argument, or -1 after a fault. A program can
+ *                    also exit with -1: only a fault has a FAULT record.
  */
 void auditor_task_create(uint32_t task_id,
                          uint32_t parent_task_id,
@@ -238,8 +245,9 @@ void auditor_task_create(uint32_t task_id,
 
 void auditor_task_exit(uint32_t task_id, int exit_code);
 
-/* Fault event — emitted synchronously from ARM abort handlers.
- * fault_type is one of AUDITOR_FAULT_PABORT / DABORT_READ / DABORT_WRITE.
+/* Fault event — emitted synchronously from the exception handlers.
+ * fault_type is one of AUDITOR_FAULT_*. For AUDITOR_FAULT_X86, dfsr is the
+ * error code and spsr is the vector.
  * dfar and dfsr should be 0 for prefetch aborts (no data address). */
 void auditor_fault(uint32_t fault_pc,
                    uint32_t dfar,

@@ -1,6 +1,8 @@
 #include "lugh.h"
 #include "console.h"
 #include "interrupt.h"
+#include "capabilities.h"
+#include "nngcompat.h"
 
 /**
  * Switch to user mode with proper validation
@@ -40,20 +42,43 @@ void switch_to_user_mode(uint32_t user_eip, uint32_t user_esp) {
         return;
     }
     
-#if defined(__i386__)
-    /* The boot stack is lost after this, so the first system call needs the
-     * kernel stack of the task. A task can be without one: see create_task. */
-    if (current_task == NULL || current_task->kernel_stack_top == 0u) {
-        log_message(LOG_ERROR, "User mode needs a task with a kernel stack");
-        return;
-    }
-    tss_set_kernel_stack(current_task->kernel_stack_top);
-#endif
-
     log_message(LOG_INFO, "Switching to user mode: eip=0x%x, esp=0x%x", (unsigned int)user_eip, (unsigned int)user_esp);
     
     // Transition to user mode (will not return)
     enter_user_mode(user_eip, user_esp);
+}
+
+extern int user_bootstrap_channel;
+int ipc_create_channel(uint32_t security_level, uint32_t domain,
+                       uint32_t cap_mask, int protocol);
+
+/* A task entry function has no arguments, so user_run leaves them here. */
+static uint32_t user_entry;
+static uint32_t user_stack;
+
+/* The kernel side of a user task, on its own kernel stack. */
+static void user_start(void) {
+    (void)spl0();   /* the switch to a new task leaves interrupts masked */
+    /* The channel inherits the narrow cap_mask of this task, so OP_DELETE or
+     * OP_WRITE through it produces a DENY_CAP_PRIV auditor record. */
+    user_bootstrap_channel = ipc_create_channel(0u, 0u, CAP_IPC_SEND,
+                                                NNG_PROTO_PUB0);
+    if (user_bootstrap_channel < 0) {
+        log_message(LOG_ERROR, "Failed to create user bootstrap channel (rv=%d)\n",
+                    user_bootstrap_channel);
+    } else {
+        log_message(LOG_INFO, "user_init_task ready (id=%u caps=0x%X) on channel %d\n",
+                    current_task->task_id, current_task->cap_mask,
+                    user_bootstrap_channel);
+    }
+    switch_to_user_mode(user_entry, user_stack);
+    task_end_current(TASK_EXIT_FAULT);  /* it refused the addresses */
+}
+
+int user_run(task_t* t, uint32_t user_eip, uint32_t user_esp) {
+    user_entry = user_eip;
+    user_stack = user_esp;
+    return task_run(t, user_start);
 }
 
 /**

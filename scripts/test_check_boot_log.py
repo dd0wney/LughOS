@@ -35,6 +35,7 @@ GOOD = """\
 Hello from LughOS user mode!
 [00000005] User IPC: op=0x00000200 denied/failed (rv=-7)
 [00000005] SYS_EXIT: task=6 exit_code=0
+[00000005] User task 6 ended, the kernel continues
 """
 
 
@@ -93,6 +94,7 @@ CASES = [
         "Hello from LughOS user mode!",
         "User IPC: op=0x00000200 denied",
         "SYS_EXIT: task=",
+        "ended, the kernel continues",
     )
 ]
 

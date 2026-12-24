@@ -73,6 +73,9 @@ void gdt_init(void) {
 
     gdt_flush(&gdt_ptr);
     __asm__ volatile("ltr %w0" : : "r"(TSS_SELECTOR));
+    /* No local descriptor table. The default one is the memory at address 0,
+     * and a user program could load a segment from there. */
+    __asm__ volatile("lldt %w0" : : "r"(0));
     log_message(LOG_INFO, "GDT installed, CS=0x%x\n", (unsigned int)read_cs());
 }
 

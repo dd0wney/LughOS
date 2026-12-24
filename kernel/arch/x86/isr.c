@@ -1,6 +1,7 @@
 #include "lugh.h"
 #include "hardware.h"
 #include "interrupt.h"
+#include "auditor.h"
 
 /* Layout MUST match the push order in isr.S / irq_common:
  *   gs, fs, es, ds      — pushed last (gs at lowest address)
@@ -52,6 +53,19 @@ int irq_unregister_handler(uint32_t irq) {
 
 /* ─── Called from isr_common (assembly) ──────────────────────────────── */
 
+#define VECTOR_NMI            2u
+#define VECTOR_DOUBLE_FAULT   8u
+#define VECTOR_PAGE_FAULT    14u
+#define VECTOR_MACHINE_CHECK 18u
+
+/* The user program caused this, and the state of the kernel is good. The
+ * other vectors report a problem of the machine or of the kernel, also when
+ * they interrupt a user program. */
+static int is_user_fault(const struct regs *r) {
+    return (r->cs & 3u) == 3u && r->int_no != VECTOR_NMI &&
+           r->int_no != VECTOR_DOUBLE_FAULT && r->int_no != VECTOR_MACHINE_CHECK;
+}
+
 void do_exception(struct regs *r) {
     const char *name = (r->int_no < 32) ? exc_names[r->int_no] : "Unknown";
     uint32_t cr2;   /* the address that a page fault could not use */
@@ -63,6 +77,11 @@ void do_exception(struct regs *r) {
                 (unsigned int)r->eip,
                 (unsigned int)r->cs,
                 (unsigned int)cr2);
+    if (is_user_fault(r)) {
+        auditor_fault(r->eip, (r->int_no == VECTOR_PAGE_FAULT) ? cr2 : 0u,
+                      r->err_code, r->int_no, AUDITOR_FAULT_X86);
+        task_end_current(TASK_EXIT_FAULT);
+    }
     cpu_halt();
 }
 
