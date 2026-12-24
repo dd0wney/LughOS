@@ -1313,8 +1313,40 @@ void test_mmu_protection(void) {
     }
 
     log_message(LOG_INFO, "MMU protection tests: %d/3 passed\n", pass);
+#elif defined(__i386__)
+    /* The table only. scripts/test_user_isolation.py lets a real user program
+     * write to the kernel and shows that the CPU obeys the table. */
+    static const struct {
+        uint32_t va;
+        int access;
+    } cases[] = {
+        { 0x00000000u,               X86_PAGE_KERNEL },
+        { MM_USER_LOAD_BASE - 1u,    X86_PAGE_KERNEL },
+        { MM_USER_LOAD_BASE,         X86_PAGE_USER },
+        { MM_USER_REGION_END - 1u,   X86_PAGE_USER },
+        { MM_HEAP_START,             X86_PAGE_KERNEL },
+        { MM_HEAP_END - 1u,          X86_PAGE_KERNEL },
+        { 0x04200000u,               X86_PAGE_UNMAPPED },
+        { 0xFFFFFFFFu,               X86_PAGE_UNMAPPED },
+    };
+    const uint32_t count = sizeof(cases) / sizeof(cases[0]);
+    uint32_t ok = 0u;
+    uint32_t i;
+    for (i = 0u; i < count; i++) {
+        int access = x86_page_access(cases[i].va);
+        if (access == cases[i].access) {
+            ok++;
+        } else {
+            log_message(LOG_ERROR, "MMU test 1 FAIL: va=0x%x access=%d (expected %d)\n",
+                cases[i].va, access, cases[i].access);
+        }
+    }
+    if (ok == count) {
+        log_message(LOG_INFO, "MMU test 1 PASS: only user memory is open to user code\n");
+    }
+    log_message(LOG_INFO, "MMU protection tests: %d/1 passed\n", (ok == count) ? 1 : 0);
 #else
-    log_message(LOG_INFO, "MMU protection tests: skipped (non-ARM build)\n");
+    log_message(LOG_INFO, "MMU protection tests: skipped (no MMU support)\n");
 #endif
 }
 
@@ -2237,10 +2269,11 @@ void kmain(void) {
     // Initialize crypto subsystem (depends on memory and security)
     crypto_init();
 
-    // Initialize x86 interrupt subsystem: GDT → IDT → PIC → PIT → enable IRQs
+    // Initialize x86 interrupt subsystem: GDT → IDT → paging → PIC → PIT → enable IRQs
 #if defined(__i386__)
     gdt_init();        /* load our GDT; fixes the latent user-selector bug       */
     idt_init();        /* install 32 exception + 16 IRQ + syscall gates           */
+    x86_paging_init(); /* user code can reach only user memory from here on      */
     pic_remap();       /* remap PICs to 0x20-0x2F (out of exception vector space) */
     pit_init(100);     /* 100 Hz timer on IRQ0; registers pit_tick handler        */
     pic_unmask(0);     /* enable IRQ0 (PIT) in the PIC mask                       */

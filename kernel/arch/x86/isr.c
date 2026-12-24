@@ -54,12 +54,15 @@ int irq_unregister_handler(uint32_t irq) {
 
 void do_exception(struct regs *r) {
     const char *name = (r->int_no < 32) ? exc_names[r->int_no] : "Unknown";
+    uint32_t cr2;   /* the address that a page fault could not use */
+    __asm__ volatile("movl %%cr2, %0" : "=r"(cr2));
     log_message(LOG_FATAL,
-                "EXCEPTION %u (%s) err=0x%x eip=0x%x cs=0x%x\n",
+                "EXCEPTION %u (%s) err=0x%x eip=0x%x cs=0x%x cr2=0x%x\n",
                 (unsigned int)r->int_no, name,
                 (unsigned int)r->err_code,
                 (unsigned int)r->eip,
-                (unsigned int)r->cs);
+                (unsigned int)r->cs,
+                (unsigned int)cr2);
     cpu_halt();
 }
 
