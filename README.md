@@ -134,3 +134,13 @@ make security-check
 ## Current Status
 
 The kernel successfully boots on x86, initializing hardware components, security subsystems, and entering the kernel main loop.
+
+## License
+
+LughOS is released under the [Apache License v2.0 with LLVM Exceptions](LICENSE)
+(SPDX: `Apache-2.0 WITH LLVM-exception`), the same licence as
+[Goo](https://github.com/goo-lang/goolang), so code can move between the two
+projects.
+
+The NNG headers in `lib/nng/` keep their own licence, MIT
+([`lib/nng/LICENSE.txt`](lib/nng/LICENSE.txt)).
