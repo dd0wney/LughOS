@@ -349,7 +349,16 @@ security-check:
 	@echo "Running static analysis with cppcheck..."
 	@$(MAKE) analyze
 
-test: $(ALL_TARGETS)
+# Kernel code that needs no hardware, on the build machine with sanitizers.
+HOST_CC ?= clang
+host-test:
+	@mkdir -p build/host
+	$(HOST_CC) -std=gnu11 -O1 -g -Wall -Wextra -Werror \
+		-fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude \
+		tests/host/test_queue.c services/scheduler/utils.c -o build/host/test_queue
+	./build/host/test_queue
+
+test: host-test $(ALL_TARGETS)
 	@echo "Running tests for available architectures: $(ALL_TARGETS)"
 	@mkdir -p test-logs
 	@./scripts/run_tests.sh
@@ -368,4 +377,4 @@ endif
 ci: clean $(ALL_TARGETS) test analyze security-check
 	@echo "CI pipeline completed successfully"
 
-.PHONY: all x86 arm riscv clean run debug analyze security-check test ci
+.PHONY: all x86 arm riscv clean run debug analyze security-check host-test test ci

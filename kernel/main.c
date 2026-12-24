@@ -881,40 +881,54 @@ static void test_message_queue(void) {
         }
     }
 
-    /* Subtest 4: a message with one changed payload bit is reported and
+    /* Subtest 4: a message with one changed bit in any field is reported and
      * discarded. It must not reach the caller, and it must not block the
-     * message behind it. */
+     * message behind it. tests/host/test_queue.c does this for every bit. */
     {
-        int push_rc;
-        int damaged_rc;
-        int next_rc;
-        uint32_t changed = 0u;
-        uint32_t i;
+        static const uint32_t damaged_at[] = {
+            offsetof(message_t, priority), offsetof(message_t, operation),
+            offsetof(message_t, checksum), offsetof(message_t, payload),
+            sizeof(message_t) - 1u,
+        };
+        const uint32_t fields = sizeof(damaged_at) / sizeof(damaged_at[0]);
         const uint8_t *out_bytes = (const uint8_t *)&out;
-        queue_init(&test_queue);
-        make_queue_message(&in, PRIORITY_HIGH, 1u);
-        push_rc = queue_push(&test_queue, &in);
-        make_queue_message(&in, PRIORITY_LOW, 2u);
-        push_rc |= queue_push(&test_queue, &in);
-        test_queue.messages[0].payload[0] =
-            (char)(test_queue.messages[0].payload[0] ^ 1);
+        uint32_t handled = 0u;
+        uint32_t f;
+        for (f = 0u; f < fields; f++) {
+            int push_rc;
+            int damaged_rc;
+            int next_rc;
+            uint32_t changed = 0u;
+            uint32_t i;
+            queue_init(&test_queue);
+            make_queue_message(&in, PRIORITY_HIGH, 1u);
+            push_rc = queue_push(&test_queue, &in);
+            make_queue_message(&in, PRIORITY_LOW, 2u);
+            push_rc |= queue_push(&test_queue, &in);
+            ((uint8_t *)&test_queue.messages[0])[damaged_at[f]] ^= 1u;
 
-        memset(&out, 0x5A, sizeof(out));
-        damaged_rc = queue_pop(&test_queue, &out);
-        for (i = 0u; i < sizeof(out); i++) {
-            if (out_bytes[i] != 0x5Au) changed++;
+            memset(&out, 0x5A, sizeof(out));
+            damaged_rc = queue_pop(&test_queue, &out);
+            for (i = 0u; i < sizeof(out); i++) {
+                if (out_bytes[i] != 0x5Au) changed++;
+            }
+            next_rc = queue_pop(&test_queue, &out);
+            if (push_rc == 0 && damaged_rc == -2 && changed == 0u &&
+                next_rc == 0 && out.operation == 2u && test_queue.count == 0) {
+                handled++;
+            } else {
+                log_message(LOG_ERROR,
+                    "Queue test 4 FAIL: byte %u push=%d damaged=%d changed=%u next=%d "
+                    "operation=%u count=%d (expected 0, -2, 0, 0, 2, 0)\n",
+                    damaged_at[f], push_rc, damaged_rc, changed, next_rc,
+                    out.operation, test_queue.count);
+            }
         }
-        next_rc = queue_pop(&test_queue, &out);
-        if (push_rc == 0 && damaged_rc == -2 && changed == 0u &&
-            next_rc == 0 && out.operation == 2u && test_queue.count == 0) {
+        if (handled == fields) {
             log_message(LOG_INFO,
-                "Queue test 4 PASS: damaged message discarded, next one delivered\n");
+                "Queue test 4 PASS: damage in %u fields discarded, next message delivered\n",
+                fields);
             pass++;
-        } else {
-            log_message(LOG_ERROR,
-                "Queue test 4 FAIL: push=%d damaged=%d changed=%u next=%d operation=%u count=%d "
-                "(expected 0, -2, 0, 0, 2, 0)\n",
-                push_rc, damaged_rc, changed, next_rc, out.operation, test_queue.count);
         }
     }
 
