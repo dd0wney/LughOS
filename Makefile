@@ -91,7 +91,7 @@ KERNEL_COMMON_SRC = \
   kernel/user.c
   
 # Architecture-specific kernel sources
-X86_SPECIFIC_SRC = kernel/arch/x86/init.c kernel/arch/x86/gdt.c kernel/arch/x86/idt.c \
+X86_SPECIFIC_SRC = kernel/arch/x86/init.c kernel/arch/x86/paging.c kernel/arch/x86/gdt.c kernel/arch/x86/idt.c \
                    kernel/arch/x86/isr.c kernel/arch/x86/pic.c kernel/arch/x86/pit.c
 ARM_SPECIFIC_SRC = kernel/arch/arm/init.c kernel/arch/arm/interrupt_stub.c \
                    kernel/arch/arm/vic.c kernel/arch/arm/timer.c \
@@ -365,10 +365,12 @@ test: host-test $(ALL_TARGETS)
 ifeq ($(X86_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh x86
 	@python3 scripts/test_witness.py x86
+	@python3 scripts/test_user_isolation.py x86
 endif
 ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh arm
 	@python3 scripts/test_witness.py arm
+	@python3 scripts/test_user_isolation.py arm
 endif
 ifeq ($(RISCV_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh riscv || [ $$? -eq 2 ]  # 2 = not exercised

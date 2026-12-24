@@ -52,7 +52,7 @@ int load_user_program(void* binary_data, size_t size, uint32_t* entry_point, uin
 
 /* True if the kernel may use [addr, addr + size) for a user program: every
  * byte is user memory, and addr is a multiple of align (a power of two). The
- * kernel itself can reach all memory, so the hardware does not stop it at the
+ * kernel can also reach its own memory, so the hardware does not stop it at the
  * end of user memory, and a misaligned access stops the ARM kernel. */
 static inline bool mm_is_user_range(uintptr_t addr, size_t size, size_t align) {
     return addr >= MM_USER_LOAD_BASE && addr <= MM_USER_REGION_END &&
@@ -117,6 +117,20 @@ uint32_t frame_count_free(void);
  * instruction fetch, or the kernel takes a fault that can't be
  * diagnosed without JTAG. On non-ARM builds it's a no-op stub. */
 void arm_mmu_init(void);
+
+/* ── x86 paging (Phase 3 B2) ──────────────────────────────────────
+ *
+ * Maps the memory in use, each address to itself, with 4 MB pages. User code
+ * can reach only [MM_USER_LOAD_BASE, MM_USER_REGION_END), and the kernel also
+ * reaches the first 4 MB and its heap. Everything else faults. Call it when the IDT is
+ * ready, so that a mistake in the map gives a report. x86 only. */
+void x86_paging_init(void);
+
+/* Who may use the page that holds va, as the page table says it. */
+#define X86_PAGE_UNMAPPED (-1)
+#define X86_PAGE_KERNEL   0
+#define X86_PAGE_USER     1
+int x86_page_access(uint32_t va);
 
 /* ── User/kernel separation enforcement (Phase 3 B4) ──────────────
  *
