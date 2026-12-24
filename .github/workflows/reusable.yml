@@ -155,6 +155,11 @@ jobs:
             i686-elf-gcc --version > /dev/null
           fi
           make "$ARCH"
+          # The capture build is the source of training streams. The test
+          # job checks it, so the artifact must carry it.
+          case "$ARCH" in
+            x86|arm) make "capture-$ARCH" ;;
+          esac
 
       # run_tests.sh returns a meaningful status, so it is not wrapped in
       # `|| true` here. Discarding it would waste the only end-to-end gate
@@ -344,6 +349,67 @@ jobs:
 
           if [ "${failed}" -ne 0 ]; then
             echo "::error::${failed} architecture(s) failed"
+            exit 1
+          fi
+
+      # The capture binaries must hold no boot self-test code, and a boot
+      # must give a stream with no staged record. The check script boots the
+      # test binary too, as the positive control. Each step in the loop runs
+      # to the end so the summary names every failing architecture.
+      - name: Check capture build
+        # Run after a unit-test failure too, so one summary shows every result.
+        if: ${{ !cancelled() }}
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
+        run: |
+          mkdir -p test-logs
+          failed=0
+          # The earlier step already copied the summary file to
+          # GITHUB_STEP_SUMMARY, so every line goes to both.
+          record() {
+            echo "$1" | tee -a test-logs/test-summary.md >> "$GITHUB_STEP_SUMMARY"
+          }
+          if python3 scripts/test_check_capture_stream.py; then
+            record "- capture stream checker test: passed"
+          else
+            record "- capture stream checker test: failed"
+            failed=$((failed + 1))
+          fi
+          chmod +x ./scripts/check_capture_build.sh
+          for arch in $(printf '%s' "$ARCHITECTURES" | jq -r '.[]'); do
+            case "$arch" in
+              x86|arm) ;;
+              riscv) continue ;;
+              *) echo "::error::unsupported architecture '$arch'"; exit 1 ;;
+            esac
+            # A failed unit-test step can leave no binary. Record that arch
+            # as failed and go on to the next one.
+            if [ ! -f "build/${arch}/lughos.bin" ]; then
+              record "- capture build ${arch}: failed (build/${arch}/lughos.bin missing)"
+              failed=$((failed + 1))
+              continue
+            fi
+            if ./scripts/check_capture_build.sh "$arch"; then
+              record "- capture build ${arch}: passed"
+            else
+              record "- capture build ${arch}: failed"
+              failed=$((failed + 1))
+            fi
+            # Negative control: a test binary as CAPTURE_BIN must exit 1. The
+            # binary check fails first, so this costs no boot time. The step
+            # shell runs with -e, and this call is meant to exit 1, so the
+            # `|| rc=$?` keeps that expected failure from ending the step.
+            rc=0
+            CAPTURE_BIN="build/${arch}/lughos.bin" ./scripts/check_capture_build.sh "$arch" > /dev/null 2>&1 || rc=$?
+            if [ "$rc" -eq 1 ]; then
+              record "- capture check negative control ${arch}: passed"
+            else
+              record "- capture check negative control ${arch}: failed (exit ${rc}, want 1)"
+              failed=$((failed + 1))
+            fi
+          done
+          if [ "${failed}" -ne 0 ]; then
+            echo "::error::${failed} capture check(s) failed"
             exit 1
           fi
 
