@@ -17,6 +17,7 @@
 ## Known defects
 
 * **x86: the first system call from user mode crashes.** The kernel has no TSS, so QEMU stops with `invalid tss type`. This happens after the boot tests, so they still pass.
+* **x86: nothing protects the memory of the kernel from a user program.** The user segments cover all 4 GB and paging is off, so a user program can read and write the kernel directly. On ARM the MMU stops this.
 * **RISC-V: the boot never reaches the tests.** The console prints empty `[LOG]` lines. CI checks only that the kernel builds.
 * **ARM: nothing guards the space between the kernel image and the exception stacks.** About 40 KB is left below `0xC0000`, and the linker script has no `ASSERT` for it.
 

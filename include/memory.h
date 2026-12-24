@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 /**
  * Initialize the memory management subsystem.
@@ -48,6 +49,16 @@ int load_user_program(void* binary_data, size_t size, uint32_t* entry_point, uin
 #define MM_USER_LOAD_BASE   0x400000u   /* user binary load address       */
 #define MM_USER_STACK_TOP   0x700000u   /* user stack top, grows downward */
 #define MM_USER_REGION_END  0x800000u   /* end of user-accessible sections */
+
+/* True if the kernel may use [addr, addr + size) for a user program: every
+ * byte is user memory, and addr is a multiple of align (a power of two). The
+ * kernel itself can reach all memory, so the hardware does not stop it at the
+ * end of user memory, and a misaligned access stops the ARM kernel. */
+static inline bool mm_is_user_range(uintptr_t addr, size_t size, size_t align) {
+    return addr >= MM_USER_LOAD_BASE && addr <= MM_USER_REGION_END &&
+           size <= MM_USER_REGION_END - addr &&   /* addr + size could wrap */
+           (addr & (align - 1u)) == 0u;
+}
 
 #if defined(__riscv)
 /* RISC-V RAM begins at 0x80000000 and the kernel image at 0x80100000, so

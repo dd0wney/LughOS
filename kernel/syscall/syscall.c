@@ -1,6 +1,7 @@
 #include "lugh.h"
 #include "console.h"
 #include "auditor.h"
+#include "memory.h"
 
 /* Bootstrap IPC channel for user-mode SYS_IPC_SEND. Defined in main.c,
  * created at boot under user_init_task's identity with CAP_IPC_SEND.
@@ -38,23 +39,18 @@ void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) 
         case SYS_WRITE:
             // Console write system call
             // arg1 = buffer address, arg2 = length
-            if (arg1 == 0) {
-                log_message(LOG_ERROR, "SYS_WRITE: Null buffer pointer");
-                return;
-            }
-            
-            // Validate user pointer (should check if it's in user address space)
-            if (arg1 < 0x400000 || arg1 > 0x7FFFFFFF) {
-                log_message(LOG_ERROR, "SYS_WRITE: Buffer pointer outside user space");
-                return;
-            }
-            
             // Limit length to prevent buffer overflows (JPL Rule 6)
             if (arg2 > 1024) {
                 log_message(LOG_WARNING, "SYS_WRITE: Truncating large write request");
                 arg2 = 1024;
             }
-            
+
+            if (!mm_is_user_range(arg1, arg2, 1u)) {
+                log_message(LOG_ERROR,
+                    "SYS_WRITE: buffer 0x%x (%u bytes) is not user memory", arg1, arg2);
+                return;
+            }
+
             // Write to console
 #ifdef __riscv
             // Use uintptr_t for RISC-V (64-bit)
@@ -69,12 +65,9 @@ void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) 
             // Route user IPC through the real subsystem so cap_mask
             // enforcement and auditor telemetry both fire.
             // arg1 = operation, arg2 = user-space message_t pointer.
-            if (arg2 == 0) {
-                log_message(LOG_ERROR, "SYS_IPC_SEND: Null message pointer");
-                return;
-            }
-            if (arg2 < 0x400000 || arg2 > 0x7FFFFFFF) {
-                log_message(LOG_ERROR, "SYS_IPC_SEND: Message pointer outside user space");
+            if (!mm_is_user_range(arg2, sizeof(message_t), _Alignof(message_t))) {
+                log_message(LOG_ERROR,
+                    "SYS_IPC_SEND: message 0x%x is misaligned or not user memory", arg2);
                 return;
             }
             if (user_bootstrap_channel < 0) {
@@ -138,10 +131,9 @@ void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) 
              * kernel space, call create_task (bounded-narrowing applies),
              * log the assigned id. No return-value path yet — Phase 4
              * extends the syscall ABI to surface the new task_id. */
-            if (arg1 == 0u ||
-                arg1 < 0x400000u || arg1 > 0x7FFFFFFFu) {
+            if (!mm_is_user_range(arg1, sizeof(task_t), _Alignof(task_t))) {
                 log_message(LOG_ERROR,
-                    "SYS_CREATE_TASK: invalid user spec pointer 0x%x", arg1);
+                    "SYS_CREATE_TASK: spec 0x%x is misaligned or not user memory", arg1);
                 return;
             }
             task_t spec;
