@@ -39,6 +39,8 @@ extern void irq15(void);
 
 extern void syscall_entry(void);
 
+#define CR0_NE 0x20u     /* numeric error */
+
 void idt_set_gate(uint8_t num, uint32_t base, uint16_t sel, uint8_t flags) {
     idt_entries[num].base_lo = (uint16_t)(base & 0xFFFF);
     idt_entries[num].base_hi = (uint16_t)((base >> 16) & 0xFFFF);
@@ -72,5 +74,11 @@ void idt_init(void) {
     idt_set_gate(0x80, (uint32_t)syscall_entry, 0x08, 0xEE);
 
     __asm__ volatile("lidt (%0)" : : "r"(&idt_ptr));
+
+    /* Report an x87 error as exception 16. The default is an external
+     * interrupt that nothing handles, and the CPU would wait for it forever. */
+    uint32_t cr0;
+    __asm__ volatile("movl %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("movl %0, %%cr0" : : "r"(cr0 | CR0_NE));
     log_message(LOG_INFO, "IDT installed (%u entries)\n", 256u);
 }
