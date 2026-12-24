@@ -354,13 +354,13 @@ test: $(ALL_TARGETS)
 	@mkdir -p test-logs
 	@./scripts/run_tests.sh
 ifeq ($(X86_TOOLCHAIN_AVAILABLE),1)
-	@./scripts/run_unit_tests.sh x86 || true
+	@./scripts/run_unit_tests.sh x86
 endif
 ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
-	@./scripts/run_unit_tests.sh arm || true
+	@./scripts/run_unit_tests.sh arm
 endif
 ifeq ($(RISCV_TOOLCHAIN_AVAILABLE),1)
-	@./scripts/run_unit_tests.sh riscv || true
+	@./scripts/run_unit_tests.sh riscv || [ $$? -eq 2 ]  # 2 = not exercised
 endif
 	@echo "Tests completed, see test-logs/ directory for details"
 

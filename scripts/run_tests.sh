@@ -30,10 +30,9 @@ run_test() {
     # always kills QEMU and always returns 124. Judging a boot by the
     # process exit status makes the test unpassable by construction.
     #
-    # $3, when given, is a regex the captured output must match, and $4 a
-    # regex it must NOT match. That is what actually decides a boot test.
-    local require_pattern="${3:-}"
-    local forbid_pattern="${4:-}"
+    # $3, when given, is the kernel image that was booted. The captured
+    # output then decides the test, through check_boot_log.sh.
+    local kernel="${3:-}"
 
     bash -c "${test_cmd}" >> "${test_log}" 2>&1
     local cmd_status=$?
@@ -41,22 +40,11 @@ run_test() {
     local verdict=0
     local reason=""
 
-    if [ -n "${require_pattern}" ]; then
-        if ! grep -aqE "${require_pattern}" "${test_log}"; then
-            verdict=1
-            reason="missing required output: ${require_pattern}"
-        fi
+    if [ -n "${kernel}" ]; then
+        reason=$(./scripts/check_boot_log.sh "${test_log}" "${kernel}") || verdict=1
     elif [ ${cmd_status} -ne 0 ]; then
-        # No pattern given — fall back to the exit status.
         verdict=1
         reason="exit status ${cmd_status}"
-    fi
-
-    if [ ${verdict} -eq 0 ] && [ -n "${forbid_pattern}" ]; then
-        if grep -aqE "${forbid_pattern}" "${test_log}"; then
-            verdict=1
-            reason="found forbidden output: $(grep -aoE "${forbid_pattern}" "${test_log}" | head -1)"
-        fi
     fi
 
     if [ ${verdict} -eq 0 ]; then
@@ -100,8 +88,7 @@ failed_tests=0
 # was broken, so the script exited earlier on the missing binary.
 if run_test "qemu_boot_x86" \
     "timeout 30s qemu-system-i386 -kernel build/x86/lughos.bin -initrd build/x86/user_hello -nographic -no-reboot -display none" \
-    "Update test PASS" \
-    "EXCEPTION [0-9]+|PANIC|DABORT|PABORT|tests: 0/"; then
+    "build/x86/lughos.bin"; then
     test_results+=("✓ qemu_boot_x86")
 else
     test_results+=("✗ qemu_boot_x86")

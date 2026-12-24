@@ -285,6 +285,11 @@ jobs:
             exit 1
           fi
 
+      # The judge decides every boot below, so prove first that it rejects
+      # partial, missing and aborted test groups.
+      - name: Test the boot-log judge
+        run: python3 scripts/test_check_boot_log.py
+
       - name: Run unit tests
         env:
           ARCHITECTURES: ${{ inputs.architectures }}
