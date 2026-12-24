@@ -1,22 +1,22 @@
 # LughOS Vision
 
+*This document describes the target. [ROADMAP.md](ROADMAP.md) shows what exists today and what comes next.*
+
 **The part of a machine that you can believe.**
 
 Linux became ubiquitous because it runs on anything. LughOS is built for a different role: to be the minimal layer inside critical systems that is small enough to check. It is the referee that enforces what software is allowed to do, records what happened, and keeps running without rebooting.
 
 LughOS does not try to replace general-purpose operating systems. It is designed to live *beside* or *under* them, as a security co-processor, management enclave, or isolated microkernel, and to scale across embedded devices, critical infrastructure, and hybrid control systems.
 
-> **How to read this document.** The five pillars describe the **target**, not the current state. [What exists today](#what-exists-today) says what the code does now, and [Milestones](#milestones) says what comes next and in which order.
-
 ---
 
-## Five pillars (target)
+## Five pillars
 
 ### 1. Proof-carrying, long-lived services
-* **Contracts over signatures:** Today, systems trust code because of *who* signed it. LughOS will also check *what the code guarantees*. Services compiled with [Goo](https://github.com/goo-lang/goolang) will carry machine-checkable guarantees: no dynamic allocation, statically bounded loops, no panics, and bounded stack usage. Source rules give the early errors, and a symbol check on the optimised object gives the verdict.
+* **Contracts over signatures:** Today, systems trust code because of *who* signed it. LughOS also checks *what the code guarantees*. Services compiled with [Goo](https://github.com/goo-lang/goolang) carry machine-checkable guarantees: no dynamic allocation, statically bounded loops, no panics, and bounded stack usage. Source rules give the early errors, and a symbol check on the optimised object gives the verdict.
 * **Live swap with atomic undo:** Services, drivers, and policy modules upgrade in place without rebooting the machine. In-flight state is drained or checkpointed, the new binary is admitted, and any invariant violation rolls back atomically.
 * **Minimal TCB:** The kernel handles only scheduling, memory protection, IPC routing, capability enforcement, and interrupt dispatch. Everything else lives in isolated user-space cells.
-* **Hardware-fluid execution:** Goo can compile a restricted subset of the language to FPGA logic as well as to CPUs. The long-term aim is that a latency-critical service can move between the two without a rewrite of its logic.
+* **Hardware-fluid execution:** Goo targets both CPUs and FPGA logic, so a latency-critical service can move between the two without a rewrite of its logic.
 
 ### 2. The time machine (predictive self-testing)
 * **Pre-flight simulation:** Services and IPC protocols run through thousands of adversarial futures in Goo's deterministic simulator before they touch real hardware: dropped messages, corrupted payloads, clock skew, and mid-swap faults.
@@ -39,7 +39,7 @@ LughOS does not try to replace general-purpose operating systems. It is designed
 
 ---
 
-## Threat model (target)
+## Threat model
 
 **What LughOS defends against**
 * A faulty or compromised service, or an AI agent, that runs in user space.
@@ -51,39 +51,9 @@ LughOS does not try to replace general-purpose operating systems. It is designed
 * **A trusted start.** The boot chain loads the LughOS image that the owner chose.
 * **A correct kernel.** The kernel is in the TCB, so a kernel bug can break every guarantee. This is the reason to keep it small, and the reason for the independent view in pillar 4.
 
-**What it does not cover yet**
+**What it does not cover**
 * Physical attacks, side channels, and malicious hardware.
 * Loss of service, when the host or an attacker removes power or cuts a connection.
-
----
-
-## What exists today
-
-Status on 2026-12-24.
-
-| Area | Exists | Does not exist yet |
-| :--- | :--- | :--- |
-| **Proof-carrying services** | LughOS follows the NASA Power of Ten and SEI CERT C rules. Goo has `--check-fpga`, a source check for heap allocation and unbounded loops | The symbol check for `noalloc` and `nopanic` on the optimised object. `extern "C"` and a freestanding target in Goo. Any service written in Goo |
-| **Isolation** | User mode and system calls. One small test program runs in user space | Services in user space: they link into the kernel image today |
-| **The time machine** | Goo's `--sim` replays goroutine schedules from a seed and detects deadlocks. It can inject two faults: a spurious wake-up and a failed thread start | Lost or damaged messages, clock skew, and swap faults. `--sim` refuses the `far` network layer, although its transport is already replaceable (`goo_far_transport_ops`) |
-| **Laws for AI agents** | Four capability bits, which a child task can only narrow. Domain rules that are sealed at boot | Time limits, revocation, and human grants |
-| **Live swap** | Workflow engine with undo steps. Swap hooks in the scheduler and storage interfaces | The hooks are empty and nothing calls them |
-| **The witness** | 11 auditor record types, sent out over a serial port | A hash chain between records. A view of memory from outside the kernel |
-| **Platforms** | x86 and ARM boot in QEMU, and CI fails on any failed boot test. RISC-V builds but is not boot-tested | A boot on real hardware, drivers other than the console, and a target that runs beside Linux. On x86, the first system call from user mode still crashes, because the kernel has no TSS |
-
----
-
-## Milestones
-
-Each of the first four steps needs the one before it. The witness does not depend on them, but it comes fifth so that the port stays the focus.
-
-1. **Goo for the kernel.** Add `extern "C"`, `--target`, object output, and the symbol check on the optimised object to Goo.
-2. **First port.** Move `services/` to Goo one file at a time, still inside the kernel image. Start with `services/scheduler/utils.c`, whose C version now has boot tests.
-3. **User space.** Move the services out of the kernel, behind a real message protocol.
-4. **Simulation, then hardware.** Test that protocol under `--sim` with injected faults. After that, add hardware features and drivers.
-5. **The witness.** Build an independent view of memory from outside the kernel, starting in QEMU, and compare it with the audit records. Then link the records into a hash chain.
-
-These come later, and their order is open: capabilities with time limits and revocation, live replacement of a service under load, the root key of the owner, and a minimal reference target beside Linux.
 
 ---
 
