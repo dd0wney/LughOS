@@ -18,7 +18,6 @@
 
 * **x86: the first system call from user mode crashes.** The kernel has no TSS, so QEMU stops with `invalid tss type`. This happens after the boot tests, so they still pass.
 * **RISC-V: the boot never reaches the tests.** The console prints empty `[LOG]` lines. CI checks only that the kernel builds.
-* **`ipc_recv` rejects every intact message.** `nng_message_to_lugh` does not carry the checksum, so the check that follows it fails with -6. Nothing calls `ipc_recv` yet, but milestone 3 needs it.
 * **ARM: nothing guards the space between the kernel image and the exception stacks.** About 40 KB is left below `0xC0000`, and the linker script has no `ASSERT` for it.
 
 ## Milestones
