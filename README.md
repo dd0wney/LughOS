@@ -2,6 +2,8 @@
 
 LughOS is a secure microkernel operating system focused on critical infrastructure, emphasizing security, modularity, and reliability. It follows SEI CERT Secure Coding guidelines and NASA's Power of Ten rules.
 
+[VISION.md](VISION.md) describes where LughOS is going, and what exists today.
+
 ## Features
 
 - **Security-focused design**: Implements memory protection, secure I/O, and protection against common vulnerabilities
