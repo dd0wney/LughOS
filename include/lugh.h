@@ -119,6 +119,16 @@ typedef void (*task_entry_fn)(void);
 void task_setup_initial_frame(task_t* t, task_entry_fn entry);
 void task_yield(void);
 
+/* Run t from entry on its own kernel stack, and return 0 when it ended. The
+ * caller waits, and only one task can run in this way at a time. Return -1 if
+ * t cannot run. */
+int task_run(task_t* t, task_entry_fn entry);
+
+/* End the current task and continue the caller of its task_run. The system
+ * halts if there is no such caller. */
+#define TASK_EXIT_FAULT (-1)   /* exit code after a CPU exception */
+void task_end_current(int exit_code) __attribute__((noreturn));
+
 /* Phase 4 F1: emit a synthetic TASK_CREATE auditor record for the
  * kernel root task. task_init() initialises kernel_task BEFORE
  * auditor_init() runs (auditor_enabled is 0 at that point), so the
@@ -249,6 +259,9 @@ void enter_user_mode(uint32_t user_eip, uint32_t user_esp) __attribute__((noretu
 
 /* User mode functions */
 void switch_to_user_mode(uint32_t user_eip, uint32_t user_esp);
+/* Run a loaded user program as task t. Return 0 when the task ended, for any
+ * reason, and -1 if the task could not run. */
+int user_run(task_t* t, uint32_t user_eip, uint32_t user_esp);
 
 // moved to memory.h
 // int load_user_program(const void* binary_ptr, size_t size, uint32_t* eip, uint32_t* esp);

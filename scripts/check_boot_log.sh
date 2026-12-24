@@ -5,9 +5,7 @@
 # Exit 0 = passed. Exit 1 = failed or cannot tell; stdout gives each reason.
 #
 # The boot log is the only evidence, because QEMU's exit status says nothing
-# about the tests. ARM idles until the timeout kills it. x86 stops with
-# "qemu: fatal: invalid tss type" at the first system call from user mode,
-# after the tests; that is a known kernel defect which this does not report.
+# about the tests: a healthy kernel runs until the timeout kills it.
 
 set -u
 
@@ -25,10 +23,17 @@ REQUIRED_LINES=(
     "Fault telemetry test: 2 records emitted"
     "NNG pattern tests: PASS"
     "Update test PASS"
+    # The user program after the tests. It prints, may not send a privileged
+    # message, and exits. Then the kernel must get the CPU back.
+    "Hello from LughOS user mode!"
+    "User IPC: op=0x00000200 denied"
+    "SYS_EXIT: task="
+    "ended, the kernel continues"
 )
 
-# x86 isr.c, ARM abort_diag.c, ARM exceptions.S (EXC:<code>) and assert.c.
-ABORT_PATTERN='(EXCEPTION [0-9]+|PANIC|DABORT|PABORT|EXC:|ASSERTION FAILED)'
+# x86 isr.c, ARM abort_diag.c, ARM exceptions.S (EXC:<code>) and assert.c, and
+# QEMU itself when the guest leaves the CPU in a state that it cannot continue.
+ABORT_PATTERN='(EXCEPTION [0-9]+|PANIC|DABORT|PABORT|EXC:|ASSERTION FAILED|qemu: fatal)'
 
 for file in "${LOG}" "${KERNEL}"; do
     if [ ! -r "${file}" ]; then

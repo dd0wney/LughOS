@@ -37,6 +37,9 @@ uint64_t hw_get_jiffies(void);
 /* ─── x86-specific subsystem init (guarded) ───────────────────────────── */
 #ifdef __i386__
 void gdt_init(void);
+/* Set the stack on which the next interrupt or system call from user mode
+ * starts. It must be the kernel stack of the task that runs. */
+void tss_set_kernel_stack(uint32_t top);
 void idt_init(void);
 void idt_set_gate(uint8_t num, uint32_t base, uint16_t sel, uint8_t flags);
 void pic_remap(void);

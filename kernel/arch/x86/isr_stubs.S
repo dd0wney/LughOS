@@ -98,7 +98,7 @@ IRQ_STUB 15
 /* ─── Common exception dispatcher ────────────────────────────────────── */
 /*
  * Stack on entry (low → high):
- *   int_no, err_code, eip, cs, eflags  (no ss/esp: ring-0 kernel exception)
+ *   int_no, err_code, eip, cs, eflags  (then esp, ss if it came from ring 3)
  *
  * After pusha + segment pushes, struct regs layout at %esp:
  *   gs, fs, es, ds, edi, esi, ebp, esp_d, ebx, edx, ecx, eax,
@@ -117,18 +117,10 @@ isr_common:
     movw %ax, %es
     movw %ax, %fs
     movw %ax, %gs
+    cld                     /* user code may have set the direction flag */
 
     pushl %esp              /* arg0: struct regs * */
-    call do_exception       /* never returns — calls cpu_halt() */
-    addl $4, %esp           /* unreachable; keeps stack accounting correct */
-
-    popl %gs
-    popl %fs
-    popl %es
-    popl %ds
-    popa
-    addl $8, %esp           /* discard int_no and err_code */
-    iret
+    call do_exception       /* ends the user task or halts; never returns */
 
 /* ─── Common IRQ dispatcher ──────────────────────────────────────────── */
 
@@ -145,6 +137,7 @@ irq_common:
     movw %ax, %es
     movw %ax, %fs
     movw %ax, %gs
+    cld                     /* user code may have set the direction flag */
 
     pushl %esp              /* arg0: struct regs * */
     call do_irq

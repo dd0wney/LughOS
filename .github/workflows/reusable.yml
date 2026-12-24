@@ -170,6 +170,14 @@ jobs:
           chmod +x ./scripts/run_tests.sh
           ./scripts/run_tests.sh
 
+      # Builds kernels with a hostile user program, so it needs the toolchain
+      # and runs here and not in the test job.
+      - name: Test that a user program cannot reach the kernel
+        if: inputs.run-tests && matrix.architecture != 'riscv'
+        env:
+          ARCH: ${{ matrix.architecture }}
+        run: python3 scripts/test_user_isolation.py "$ARCH"
+
       # `with:` values are not shell, so interpolating the matrix value
       # here carries no injection risk. Only `run:` blocks need the env
       # indirection.
@@ -406,8 +414,8 @@ jobs:
           fi
 
       # Reads the memory of the kernel from the host and compares it with the
-      # audit records: while the kernel runs on ARM, and after QEMU stops on
-      # x86. RISC-V does not boot far enough for this.
+      # audit records while the kernel runs. RISC-V does not boot far enough
+      # for this.
       - name: Test the witness
         env:
           ARCHITECTURES: ${{ inputs.architectures }}

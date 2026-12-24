@@ -2,6 +2,7 @@
 #include "capabilities.h"
 #include "interrupt.h"
 #include "auditor.h"
+#include "hardware.h"
 
 extern scheduler_ops_t rr_scheduler;
 
@@ -144,11 +145,10 @@ int create_task(task_t* spec) {
     t->state            = TASK_READY;
     t->deadline         = spec->deadline;
     t->kernel_stack_top = assign_kernel_stack(slot);
-    /* saved_sp = kernel_stack_top means "stack is empty; on first
-     * switch-in, load this as the starting SP and call the entry
-     * point". Real preemption (A4) sets saved_sp to wherever the
-     * callee-saved frame ended up on the stack. */
-    t->saved_sp         = t->kernel_stack_top;
+    /* No frame yet, so nothing may switch to the task. A user program can
+     * create a task, and a switch to one without a frame would jump to
+     * address 0 in kernel mode. task_setup_initial_frame makes it runnable. */
+    t->saved_sp         = 0u;
     /* Lineage: every task created via this path has a parent (the
      * caller of create_task). The kernel root task in task_init()
      * is the only TASK_PARENT_NONE; everyone else points back into
@@ -248,10 +248,32 @@ void task_setup_initial_frame(task_t* t, task_entry_fn entry) {
     t->saved_sp = (uint32_t)(uintptr_t)sp;
 }
 
+/* Switch to next, and return when something switches back. The interrupt state
+ * and the register set move together, so interrupts are masked across the
+ * switch. */
+static void switch_to(task_t* next) {
+#if defined(__arm__)
+    spl_t old = splhigh();
+    arm_context_switch(current_task, next);
+    splx(old);
+#elif defined(__i386__)
+    spl_t old = splhigh();
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0" : "=r"(flags));
+    tss_set_kernel_stack(next->kernel_stack_top);
+    x86_context_switch(current_task, next);
+    /* splx restores the PIC mask only. The switch back can come from an
+     * exception, which clears the interrupt flag. */
+    __asm__ volatile("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
+    splx(old);
+#else
+    (void)next;
+#endif
+}
+
 /* Cooperative yield: ask the scheduler for the next runnable task and
  * switch into it. No-op if the scheduler returns the same task or has
- * none runnable. IRQs are masked across the switch — current_task,
- * saved_sp, and the actual register set all move together. */
+ * none runnable. */
 void task_yield(void) {
     if (current_task == NULL || rr_scheduler.schedule == NULL) return;
     task_t* prev = current_task;
@@ -267,13 +289,50 @@ void task_yield(void) {
             next->task_id);
         return;
     }
-    spl_t old = splhigh();
-#if defined(__arm__)
-    arm_context_switch(prev, next);
-#elif defined(__i386__)
-    x86_context_switch(prev, next);
+    switch_to(next);
+}
+
+/* The task that waits in task_run, or NULL. */
+static task_t* supervisor = NULL;
+
+int task_run(task_t* t, task_entry_fn entry) {
+    if (t == NULL || entry == NULL || current_task == NULL ||
+        t == current_task || supervisor != NULL) {
+        return -1;
+    }
+#if defined(__riscv)
+    /* There is no context switch yet, so the task takes over this stack, and
+     * the system halts when it ends. */
+    current_task = t;
+    entry();
+    return -1;
+#else
+    task_setup_initial_frame(t, entry);
+    if (t->saved_sp == 0u) return -1;     /* it has no kernel stack */
+
+    supervisor = current_task;
+    supervisor->state = TASK_BLOCKED;
+    t->state = TASK_RUNNING;
+    switch_to(t);
+    current_task->state = TASK_RUNNING;
+    supervisor = NULL;
+    return 0;
 #endif
-    splx(old);
+}
+
+void task_end_current(int exit_code) {
+    if (supervisor == NULL || current_task == supervisor) {
+        log_message(LOG_FATAL, "PANIC: a task ended, and no task waits for it\n");
+        cpu_halt();
+    }
+    /* The record goes out before the state changes, so that a reader of the
+     * audit stream can still look up the task. */
+    auditor_task_exit(current_task->task_id, exit_code);
+    current_task->state = TASK_TERMINATED;
+    /* Go directly to the supervisor. The scheduler could pick a task that this
+     * program created. */
+    switch_to(supervisor);
+    cpu_halt();     /* not reached: nothing switches to a task that ended */
 }
 
 /* Phase 4 F1: backfill the kernel_task creation event.

@@ -36,6 +36,7 @@ int  ipc_send(int channel_id, message_t *msg);
 int  ipc_recv(int channel_id, message_t *msg, bool nonblock);
 int  ipc_connect(int src_id, int dst_id);
 int  ipc_close_channel(int channel_id);
+void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3);
 
 extern scheduler_ops_t rr_scheduler;
 
@@ -611,9 +612,8 @@ void test_task_caps(void) {
  *
  * The test sweeps any stale READY tasks in tasks[] before yielding —
  * specifically the leaked task from test_task_caps subtest 1, which
- * has saved_sp = kernel_stack_top (an empty stack, never set up by
- * task_setup_initial_frame). Switching to such a task would `pop`
- * garbage and crash; parking it as TERMINATED is the defensive move.
+ * has no saved frame (never set up by task_setup_initial_frame). The
+ * scheduler still picks such a task, and task_yield then does nothing.
  */
 static volatile int task_a_runs = 0;
 static volatile int task_b_runs = 0;
@@ -709,6 +709,76 @@ void test_task_lifecycle(void) {
             "Task lifecycle test FAIL: A=%d B=%d (expected 3/3)\n",
             task_a_runs, task_b_runs);
     }
+}
+
+/* ── test_task_run ─────────────────────────────────────────────────
+ * The kernel must get the CPU back in the state in which it gave it away,
+ * also from a task that ends with interrupts off, as after a fault. */
+#if !defined(__riscv)
+static int nested_run;
+
+static void test_task_run_body(void) {
+    nested_run = task_run(task_table(), test_task_run_body);
+#if defined(__i386__)
+    __asm__ volatile("cli");
+#endif
+    task_end_current(7);
+}
+
+static int interrupts_enabled(void) {
+    uint32_t flags;
+#if defined(__i386__)
+    __asm__ volatile("pushfl; popl %0" : "=r"(flags));
+    return (flags & 0x200u) != 0u;
+#else
+    __asm__ volatile("mrs %0, cpsr" : "=r"(flags));
+    return (flags & 0x80u) == 0u;
+#endif
+}
+#endif
+
+static void test_task_run(void) {
+#if defined(__riscv)
+    log_message(LOG_INFO, "Task run tests: skipped (no context switch)\n");
+#else
+    int pass = 0;
+    task_t* self = current_task;
+    /* Use the stack of a task that ended, because only 8 tasks have one. */
+    task_t* t = task_table();
+    int left = task_table_count();
+    while (left > 0 && (t->state != (uint64_t)TASK_TERMINATED ||
+                        t->kernel_stack_top == 0u)) {
+        t++;
+        left--;
+    }
+
+    int before = interrupts_enabled();
+    int rv = (left > 0) ? task_run(t, test_task_run_body) : -2;
+    int after = interrupts_enabled();
+    if (rv == 0 && t->state == (uint64_t)TASK_TERMINATED && current_task == self &&
+        self->state == (uint64_t)TASK_RUNNING) {
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Task run test 1 FAIL: rv=%d\n", rv);
+    }
+
+    if (before == 1 && after == 1) {
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Task run test 2 FAIL: interrupts before=%d after=%d\n",
+                    before, after);
+    }
+
+    task_t no_stack = {0};
+    if (nested_run == -1 && task_run(NULL, test_task_run_body) == -1 &&
+        task_run(self, test_task_run_body) == -1 &&
+        task_run(&no_stack, test_task_run_body) == -1) {
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Task run test 3 FAIL: nested=%d\n", nested_run);
+    }
+    log_message(LOG_INFO, "Task run tests: %d/3 passed\n", pass);
+#endif
 }
 
 /* ── test_frame_allocator (Phase 3 B1) ─────────────────────────────
@@ -1067,16 +1137,176 @@ static void test_message_transport(void) {
     log_message(LOG_INFO, "Message transport tests: %d/3 passed\n", pass);
 }
 
+/* ── User pointer tests ───────────────────────────────────────────
+ *
+ * A system call runs with the rights of the kernel. It must refuse every
+ * buffer that is not completely inside user memory, or a user program can
+ * read and change the kernel through it. The kernel heap starts at the first
+ * byte after user memory on x86 and ARM.
+ *
+ * It must also refuse a misaligned structure, because the ARM kernel stops
+ * with a data abort when it reads one. */
+static void test_user_pointers(void) {
+    const uintptr_t end = MM_USER_REGION_END;
+    int pass = 0;
+
+    log_message(LOG_INFO, "Testing user pointers...\n");
+
+    /* Subtest 1: the limits of user memory. */
+    {
+        static const struct {
+            uintptr_t addr;
+            size_t size;
+            size_t align;
+            bool allowed;
+        } cases[] = {
+            { 0u,                      1u, 1u, false },
+            { MM_USER_LOAD_BASE - 1u,  1u, 1u, false },
+            { MM_USER_LOAD_BASE - 1u,  2u, 1u, false },
+            { MM_USER_LOAD_BASE,       1u, 1u, true  },
+            { MM_USER_LOAD_BASE, MM_USER_REGION_END - MM_USER_LOAD_BASE,      1u, true  },
+            { MM_USER_LOAD_BASE, MM_USER_REGION_END - MM_USER_LOAD_BASE + 1u, 1u, false },
+            { MM_USER_LOAD_BASE,       SIZE_MAX, 1u, false },   /* addr + size wraps */
+            { MM_USER_REGION_END - 1u, 1u, 1u, true  },
+            { MM_USER_REGION_END - 1u, 2u, 1u, false },
+            { MM_USER_REGION_END,      1u, 1u, false },
+            { MM_HEAP_START,           1u, 1u, false },
+            { UINTPTR_MAX,             1u, 1u, false },
+            { MM_USER_LOAD_BASE + 1u,  8u, 4u, false },
+            { MM_USER_LOAD_BASE + 4u,  8u, 8u, false },
+            { MM_USER_LOAD_BASE + 4u,  8u, 4u, true  },
+        };
+        const uint32_t count = sizeof(cases) / sizeof(cases[0]);
+        uint32_t ok = 0u;
+        uint32_t i;
+        for (i = 0u; i < count; i++) {
+            if (mm_is_user_range(cases[i].addr, cases[i].size, cases[i].align) ==
+                cases[i].allowed) {
+                ok++;
+            } else {
+                log_message(LOG_ERROR,
+                    "User pointer test 1 FAIL: case %u, address 0x%x, expected %d\n",
+                    i, (unsigned int)cases[i].addr, (int)cases[i].allowed);
+            }
+        }
+        if (ok == count) {
+            log_message(LOG_INFO, "User pointer test 1 PASS: %u limits\n", count);
+            pass++;
+        }
+    }
+
+    /* Subtest 2: SYS_IPC_SEND writes the operation into the message, so a
+     * message that it must refuse keeps its old one. */
+    {
+        const uint32_t before = 7u;
+        const int saved_channel = user_bootstrap_channel;
+        message_t *in_heap = alloc_memory(sizeof(message_t));
+        message_t *last = (message_t *)(end - sizeof(message_t));
+        /* Only the first 8 bytes of this one are user memory. */
+        const uintptr_t crossing = end - 8u;
+        uint32_t *crossing_operation = (uint32_t *)(crossing + 4u);
+        uint8_t *misaligned = (uint8_t *)(MM_USER_LOAD_BASE + 1u);
+        const uint32_t operation_byte = 4u;
+
+        user_bootstrap_channel = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PUB0);
+        if (in_heap == NULL || user_bootstrap_channel < 0) {
+            log_message(LOG_ERROR, "User pointer test 2 FAIL: setup\n");
+        } else {
+            uint32_t accepted;
+            make_queue_message(in_heap, PRIORITY_LOW, before);
+            make_queue_message(last, PRIORITY_LOW, before);
+            syscall_handler(SYS_IPC_SEND, OP_ADD_TASK, (uint32_t)(uintptr_t)last, 0u);
+            accepted = last->operation;
+            *crossing_operation = before;
+            syscall_handler(SYS_IPC_SEND, OP_ADD_TASK, (uint32_t)crossing, 0u);
+            syscall_handler(SYS_IPC_SEND, OP_ADD_TASK, (uint32_t)(uintptr_t)in_heap, 0u);
+            memcpy(misaligned, last, sizeof(message_t));
+            misaligned[operation_byte] = (uint8_t)before;
+            syscall_handler(SYS_IPC_SEND, OP_ADD_TASK, (uint32_t)(uintptr_t)misaligned, 0u);
+            if (accepted == OP_ADD_TASK && *crossing_operation == before &&
+                in_heap->operation == before && misaligned[operation_byte] == before) {
+                log_message(LOG_INFO,
+                    "User pointer test 2 PASS: SYS_IPC_SEND refused bad addresses\n");
+                pass++;
+            } else {
+                log_message(LOG_ERROR,
+                    "User pointer test 2 FAIL: last=0x%x crossing=0x%x heap=0x%x misaligned=0x%x (expected 0x%x, then 0x%x)\n",
+                    accepted, *crossing_operation, in_heap->operation,
+                    misaligned[operation_byte], OP_ADD_TASK, before);
+            }
+        }
+        ipc_close_channel(user_bootstrap_channel);
+        user_bootstrap_channel = saved_channel;
+        free_memory(in_heap);
+    }
+
+    /* Subtest 3: SYS_CREATE_TASK, judged by the number of tasks. */
+    {
+        task_t *in_heap = alloc_memory(sizeof(task_t));
+        task_t *last = (task_t *)(end - sizeof(task_t));
+        uint8_t *misaligned = (uint8_t *)(MM_USER_LOAD_BASE + 1u);
+        const int before = task_table_count();
+        if (in_heap == NULL) {
+            log_message(LOG_ERROR, "User pointer test 3 FAIL: setup\n");
+        } else {
+            int refused;
+            int accepted;
+            memset(in_heap, 0, sizeof(*in_heap));
+            in_heap->priority = 5;
+            in_heap->cap_mask = CAP_IPC_SEND;
+            *last = *in_heap;
+            memcpy(misaligned, in_heap, sizeof(*in_heap));
+            syscall_handler(SYS_CREATE_TASK, (uint32_t)(uintptr_t)in_heap, 0u, 0u);
+            syscall_handler(SYS_CREATE_TASK, (uint32_t)(end - 8u), 0u, 0u);
+            syscall_handler(SYS_CREATE_TASK, (uint32_t)(uintptr_t)misaligned, 0u, 0u);
+            refused = task_table_count();
+            syscall_handler(SYS_CREATE_TASK, (uint32_t)(uintptr_t)last, 0u, 0u);
+            accepted = task_table_count();
+            if (refused == before && accepted == before + 1) {
+                log_message(LOG_INFO,
+                    "User pointer test 3 PASS: SYS_CREATE_TASK refused bad addresses\n");
+                pass++;
+            } else {
+                log_message(LOG_ERROR,
+                    "User pointer test 3 FAIL: %d tasks, then %d, then %d (expected %d, %d, %d)\n",
+                    before, refused, accepted, before, before, before + 1);
+            }
+            /* No task from this test may ever run: none has a program. */
+            for (; accepted > before; accepted--) {
+                task_table()[accepted - 1].state = TASK_TERMINATED;
+            }
+        }
+        free_memory(in_heap);
+    }
+
+    /* SYS_WRITE only prints, so the boot log is the result, and there is no
+     * subtest to count: scripts/check_boot_log.sh rejects this text. */
+    {
+        static const char leak[] =
+            "User pointer test FAIL: SYS_WRITE printed kernel memory\n";
+        char *in_heap = alloc_memory(sizeof(leak));
+        if (in_heap == NULL) {
+            log_message(LOG_ERROR, "User pointer test FAIL: setup of SYS_WRITE\n");
+        } else {
+            const uintptr_t crossing = end - (sizeof(leak) - 1u);
+            memcpy(in_heap, leak, sizeof(leak));
+            memcpy((void *)crossing, leak, sizeof(leak) - 1u);
+            syscall_handler(SYS_WRITE, (uint32_t)(uintptr_t)in_heap, sizeof(leak) - 1u, 0u);
+            syscall_handler(SYS_WRITE, (uint32_t)crossing, sizeof(leak), 0u);
+        }
+        free_memory(in_heap);
+    }
+
+    log_message(LOG_INFO, "User pointer tests: %d/3 passed\n", pass);
+}
+
 /* ── test_mmu_protection (Phase 3 B6) ─────────────────────────────
  *
  * The "real" B6 — trigger a deliberate access violation from user
- * mode and verify the kernel's data-abort handler logs the fault
- * and terminates the offending task — requires replacing the current
- * arm_dabort_panic stub (which busy-loops with "EXC:D") with a
- * graceful task-termination handler. That's a substantial piece of
- * assembly + C work and is filed as a Phase 4 follow-up.
+ * mode and verify that the kernel ends the offending task — is
+ * scripts/test_user_isolation.py, because it needs a hostile program.
  *
- * What this commit verifies instead: the AP-bit machinery B4 added
+ * What this test verifies instead: the AP-bit machinery B4 added
  * is observable and round-trips. If arm_section_set_ap doesn't
  * actually write the bits B4 thinks it writes, B6's runtime test
  * would silently never fire — so confirming the bit pattern at the
@@ -1152,8 +1382,40 @@ void test_mmu_protection(void) {
     }
 
     log_message(LOG_INFO, "MMU protection tests: %d/3 passed\n", pass);
+#elif defined(__i386__)
+    /* The table only. scripts/test_user_isolation.py lets a real user program
+     * write to the kernel and shows that the CPU obeys the table. */
+    static const struct {
+        uint32_t va;
+        int access;
+    } cases[] = {
+        { 0x00000000u,               X86_PAGE_KERNEL },
+        { MM_USER_LOAD_BASE - 1u,    X86_PAGE_KERNEL },
+        { MM_USER_LOAD_BASE,         X86_PAGE_USER },
+        { MM_USER_REGION_END - 1u,   X86_PAGE_USER },
+        { MM_HEAP_START,             X86_PAGE_KERNEL },
+        { MM_HEAP_END - 1u,          X86_PAGE_KERNEL },
+        { 0x04200000u,               X86_PAGE_UNMAPPED },
+        { 0xFFFFFFFFu,               X86_PAGE_UNMAPPED },
+    };
+    const uint32_t count = sizeof(cases) / sizeof(cases[0]);
+    uint32_t ok = 0u;
+    uint32_t i;
+    for (i = 0u; i < count; i++) {
+        int access = x86_page_access(cases[i].va);
+        if (access == cases[i].access) {
+            ok++;
+        } else {
+            log_message(LOG_ERROR, "MMU test 1 FAIL: va=0x%x access=%d (expected %d)\n",
+                cases[i].va, access, cases[i].access);
+        }
+    }
+    if (ok == count) {
+        log_message(LOG_INFO, "MMU test 1 PASS: only user memory is open to user code\n");
+    }
+    log_message(LOG_INFO, "MMU protection tests: %d/1 passed\n", (ok == count) ? 1 : 0);
 #else
-    log_message(LOG_INFO, "MMU protection tests: skipped (non-ARM build)\n");
+    log_message(LOG_INFO, "MMU protection tests: skipped (no MMU support)\n");
 #endif
 }
 
@@ -2077,10 +2339,11 @@ void kmain(void) {
     // Initialize crypto subsystem (depends on memory and security)
     crypto_init();
 
-    // Initialize x86 interrupt subsystem: GDT → IDT → PIC → PIT → enable IRQs
+    // Initialize x86 interrupt subsystem: GDT → IDT → paging → PIC → PIT → enable IRQs
 #if defined(__i386__)
     gdt_init();        /* load our GDT; fixes the latent user-selector bug       */
     idt_init();        /* install 32 exception + 16 IRQ + syscall gates           */
+    x86_paging_init(); /* user code can reach only user memory from here on      */
     pic_remap();       /* remap PICs to 0x20-0x2F (out of exception vector space) */
     pit_init(100);     /* 100 Hz timer on IRQ0; registers pit_tick handler        */
     pic_unmask(0);     /* enable IRQ0 (PIT) in the PIC mask                       */
@@ -2171,9 +2434,11 @@ void kmain(void) {
     test_ipc_enforcement();
     test_task_caps();
     test_task_lifecycle();
+    test_task_run();
     test_frame_allocator();
     test_message_queue();
     test_message_transport();
+    test_user_pointers();
     test_mmu_protection();
     test_fault_telemetry();
     test_transactional_storage();
@@ -2198,10 +2463,7 @@ void kmain(void) {
 
     // Establish the user identity before any user-mode code runs.
     // Bounded-narrowing inheritance in create_task means user_init_task
-    // cannot widen caps beyond CAP_IPC_SEND. ipc_create_channel below
-    // then runs as user_init_task, so the bootstrap channel inherits
-    // the same narrow cap_mask — sending OP_DELETE / OP_WRITE through
-    // it will produce a DENY_CAP_PRIV auditor record.
+    // cannot widen caps beyond CAP_IPC_SEND.
     user_init_task.task_id        = 0;
     user_init_task.priority       = 5;
     user_init_task.cap_mask       = CAP_IPC_SEND;
@@ -2211,23 +2473,6 @@ void kmain(void) {
     user_init_task.parent_task_id = TASK_PARENT_NONE; /* create_task overwrites it from current_task */
     if (create_task(&user_init_task) != 0) {
         log_message(LOG_ERROR, "Failed to create user_init_task\n");
-    } else {
-        /* current_task must point at the table-resident copy so the
-         * scheduler and IPC paths see identical state (Phase 3 A1). */
-        task_t* live = task_find(user_init_task.task_id);
-        current_task = (live != NULL) ? live : &user_init_task;
-        user_bootstrap_channel = ipc_create_channel(0u, 0u, CAP_IPC_SEND,
-                                                    NNG_PROTO_PUB0);
-        if (user_bootstrap_channel < 0) {
-            log_message(LOG_ERROR,
-                "Failed to create user bootstrap channel (rv=%d)\n",
-                user_bootstrap_channel);
-        } else {
-            log_message(LOG_INFO,
-                "user_init_task ready (id=%u caps=0x%X) on channel %d\n",
-                user_init_task.task_id, user_init_task.cap_mask,
-                user_bootstrap_channel);
-        }
     }
     
     // The following would normally be loaded by a dynamic loader or initrd
@@ -2267,14 +2512,20 @@ void kmain(void) {
         if (load_user_program(binary_start, size, &user_eip, &user_esp) == 0) {
             log_message(LOG_INFO, "User program loaded: eip=0x%x, esp=0x%x\n", (unsigned int)user_eip, (unsigned int)user_esp);
             log_message(LOG_INFO, "User program loaded, switching to user mode\n");
-            switch_to_user_mode(user_eip, user_esp); // No return
+            // Run the table-resident copy, which the scheduler and the IPC
+            // paths see too. This returns when the program ended.
+            if (user_run(task_find(user_init_task.task_id), user_eip, user_esp) == 0) {
+                log_message(LOG_INFO, "User task %u ended, the kernel continues\n",
+                            user_init_task.task_id);
+            } else {
+                log_message(LOG_ERROR, "Failed to run the user program\n");
+            }
         } else {
             log_message(LOG_ERROR, "Failed to load user program\n");
         }
     }
     
-    // If we reach here, either no user program was found or loading failed
-    log_message(LOG_INFO, "No user program found or load failed, entering kernel main loop\n");
+    log_message(LOG_INFO, "Entering kernel main loop\n");
     
     // Simple microkernel main loop - for now, just idle
     while (1) {

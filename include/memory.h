@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 /**
  * Initialize the memory management subsystem.
@@ -48,6 +49,16 @@ int load_user_program(void* binary_data, size_t size, uint32_t* entry_point, uin
 #define MM_USER_LOAD_BASE   0x400000u   /* user binary load address       */
 #define MM_USER_STACK_TOP   0x700000u   /* user stack top, grows downward */
 #define MM_USER_REGION_END  0x800000u   /* end of user-accessible sections */
+
+/* True if the kernel may use [addr, addr + size) for a user program: every
+ * byte is user memory, and addr is a multiple of align (a power of two). The
+ * kernel can also reach its own memory, so the hardware does not stop it at the
+ * end of user memory, and a misaligned access stops the ARM kernel. */
+static inline bool mm_is_user_range(uintptr_t addr, size_t size, size_t align) {
+    return addr >= MM_USER_LOAD_BASE && addr <= MM_USER_REGION_END &&
+           size <= MM_USER_REGION_END - addr &&   /* addr + size could wrap */
+           (addr & (align - 1u)) == 0u;
+}
 
 #if defined(__riscv)
 /* RISC-V RAM begins at 0x80000000 and the kernel image at 0x80100000, so
@@ -106,6 +117,20 @@ uint32_t frame_count_free(void);
  * instruction fetch, or the kernel takes a fault that can't be
  * diagnosed without JTAG. On non-ARM builds it's a no-op stub. */
 void arm_mmu_init(void);
+
+/* ── x86 paging (Phase 3 B2) ──────────────────────────────────────
+ *
+ * Maps the memory in use, each address to itself, with 4 MB pages. User code
+ * can reach only [MM_USER_LOAD_BASE, MM_USER_REGION_END), and the kernel also
+ * reaches the first 4 MB and its heap. Everything else faults. Call it when the IDT is
+ * ready, so that a mistake in the map gives a report. x86 only. */
+void x86_paging_init(void);
+
+/* Who may use the page that holds va, as the page table says it. */
+#define X86_PAGE_UNMAPPED (-1)
+#define X86_PAGE_KERNEL   0
+#define X86_PAGE_USER     1
+int x86_page_access(uint32_t va);
 
 /* ── User/kernel separation enforcement (Phase 3 B4) ──────────────
  *

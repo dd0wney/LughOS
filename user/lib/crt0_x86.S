@@ -26,6 +26,5 @@ _start:
     pushl $3               /* SYS_EXIT */
     call syscall
     
-    /* Should never reach here, but just in case */
-1:  hlt
-    jmp 1b
+    /* Not reached: SYS_EXIT does not return. */
+1:  jmp 1b

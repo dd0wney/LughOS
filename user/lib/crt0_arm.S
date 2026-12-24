@@ -1,9 +1,8 @@
 /* ARM crt0 for LughOS user programs.
  *
  * Reset entry: clear FP, set up empty argc/argv, call main, then exit
- * via SYS_EXIT (syscall number 3). The kernel parks the task in a
- * "while(1) cpu_idle()" loop after SYS_EXIT today, so we should never
- * actually return; the trailing branch is defensive.
+ * via SYS_EXIT (syscall number 3), which does not return. The trailing
+ * branch is defensive.
  *
  * Was previously assembled as Thumb (`.thumb`) which crashed
  * immediately on entry from the kernel's ARM-mode jump.
