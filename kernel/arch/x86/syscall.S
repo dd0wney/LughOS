@@ -11,7 +11,22 @@ syscall_entry:
     pushl %ebp
     movl %esp, %ebp
     pusha                   /* Push all general purpose registers */
-    
+    pushl %ds
+    pushl %es
+    pushl %fs
+    pushl %gs
+
+    /* The segment registers and the direction flag still hold what the user
+     * program put there. With a null %ds the next memory access of the kernel
+     * would fault, and with DF set its string copies would run backwards.
+     * %esi is free: it carries no argument and pusha saved it. */
+    cld
+    movl $0x10, %esi        /* kernel data selector */
+    movw %si, %ds
+    movw %si, %es
+    movw %si, %fs
+    movw %si, %gs
+
     /* Call syscall handler with arguments from registers:
      * eax = syscall number
      * ebx = arg1
@@ -26,6 +41,10 @@ syscall_entry:
     addl $16, %esp          /* Clean up stack after call */
     
     /* Restore registers and return */
+    popl %gs
+    popl %fs
+    popl %es
+    popl %ds
     popa
     popl %ebp
     iret                    /* Return from interrupt to user mode */
