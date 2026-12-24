@@ -11,7 +11,7 @@
 | **The time machine** | Goo's `--sim` replays goroutine schedules from a seed and detects deadlocks. It can inject two faults: a spurious wake-up and a failed thread start | Lost or damaged messages, clock skew, and swap faults. `--sim` refuses the `far` network layer, although its transport is already replaceable (`goo_far_transport_ops`) |
 | **Laws for AI agents** | Four capability bits, which a child task can only narrow. Domain rules that are sealed at boot | Time limits, revocation, and human grants |
 | **Live swap** | Workflow engine with undo steps. Swap hooks in the scheduler and storage interfaces | A real swap: the hooks are empty and nothing calls them |
-| **The witness** | 11 auditor record types, sent out over a serial port | A hash chain between records. A view of memory from outside the kernel |
+| **The witness** | 11 auditor record types, sent out over a serial port. In QEMU, `scripts/witness.py` reads the domain matrix from the memory of the kernel and exposes every difference from the audit records | The same check for tasks, capabilities, and channels. A hash chain between records. A way to read memory on real hardware |
 | **Platforms** | x86 and ARM boot in QEMU, and CI fails on any failed boot test. RISC-V builds | A boot on real hardware, drivers other than the console, and a target that runs beside Linux |
 
 ## Known defects
@@ -29,6 +29,6 @@ Each of the first four steps needs the one before it. The witness does not depen
 2. **First port.** Move `services/` to Goo one file at a time, still inside the kernel image. Start with `services/scheduler/utils.c`, whose C version now has boot tests.
 3. **User space.** Move the services out of the kernel, behind a real message protocol.
 4. **Simulation, then hardware.** Test that protocol under `--sim` with injected faults. After that, add hardware features and drivers.
-5. **The witness.** Build an independent view of memory from outside the kernel, starting in QEMU, and compare it with the audit records. Then link the records into a hash chain.
+5. **The witness.** Extend the independent view of memory from the domain rules to tasks, capabilities, and channels. Then link the records into a hash chain.
 
 These come later, and their order is open: capabilities with time limits and revocation, live replacement of a service under load, the root key of the owner, and a minimal reference target beside Linux.

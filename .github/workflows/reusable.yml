@@ -339,6 +339,20 @@ jobs:
             exit 1
           fi
 
+      # Reads the memory of the kernel from the host and compares it with the
+      # audit records: while the kernel runs on ARM, and after QEMU stops on
+      # x86. RISC-V does not boot far enough for this.
+      - name: Test the witness
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
+        run: |
+          for arch in $(printf '%s' "$ARCHITECTURES" | jq -r '.[]'); do
+            case "$arch" in
+              x86|arm) python3 scripts/test_witness.py "$arch" ;;
+              *) echo "witness: ${arch} not exercised" ;;
+            esac
+          done
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
