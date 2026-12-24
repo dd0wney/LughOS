@@ -12,7 +12,7 @@ Usage:
 FILE defaults to /tmp/lugh_ipc.bin (QEMU -serial file:/tmp/lugh_ipc.bin).
 
 --window N groups MSG records into tumbling windows of N entries and
-emits each window as a JSON array suitable for JEPA encoder input.
+emits each window as a JSON array suitable for energy model input.
 Pipe to `jq '.'` for pretty printing or `jq length` to verify window size.
 
 Record schema (44 bytes packed, '<IHHQBBBBII16s'):

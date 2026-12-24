@@ -7,7 +7,7 @@ DOMAIN_EDGE, TASK_EXIT) from the auditor binary stream and emits a
 graphviz DOT representation of the system state at the requested
 timestamp (or end-of-stream by default).
 
-This is the "the JEPA encoder can reconstruct the world from events
+This is the "the energy model can reconstruct the world from events
 alone" property made operational: if J0–J7's record formats are
 expressive enough, this script can rebuild the task lineage tree,
 channel ownership, channel connections, and domain transition

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build an x86 and ARM kernel binary without boot self-tests, for JEPA telemetry capture, and prove in CI that it is clean.
+**Goal:** Build an x86 and ARM kernel binary without boot self-tests, to capture telemetry for the energy model, and prove in CI that it is clean.
 
 **Architecture:** A `LUGH_CAPTURE_BUILD` macro compiles the self-tests out of `kernel/main.c`. Only `main.c` gets a second object (`kernel/main.capture.<arch>.o`); every other object is shared, and the capture build links its own binary `build/<arch>/lughos-capture.bin`. A Python checker classifies a telemetry capture as clean or staged; a shell script checks both binaries' bytes and boots both under QEMU, each negative paired with a positive control on the test binary.
 

@@ -304,7 +304,7 @@ void auditor_domain_edge(uint32_t src_domain,
  *   checksum      = task.parent_task_id (TASK_PARENT_NONE for kernel root)
  *   payload_hash  = [cap_mask:32][domain:32][stack_top:32][zeros:32]
  *
- * Together with TASK_EXIT (type=7) this gives the JEPA encoder enough
+ * Together with TASK_EXIT (type=7) this gives the energy model enough
  * to reconstruct task lifetimes and the lineage tree without polling
  * the kernel task table. */
 static void emit_task_create_record(uint32_t task_id,

@@ -7,7 +7,7 @@
 #define AUDITOR_MAGIC             0x4C474849UL  /* "LGHI" = LughOS IPC */
 /* Version bumps:
  *   v1 → MSG / OVERFLOW / HEARTBEAT / DENY only.
- *   v2 → adds structural events (CHAN_CREATE) so the encoder can
+ *   v2 → adds structural events (CHAN_CREATE) so the energy model can
  *        reconstruct graph state from the event stream alone.
  *        Wire format unchanged (still 44 bytes packed) — only the
  *        record_type tag grows. Decoder must learn the new tags.
@@ -62,7 +62,7 @@
  *                payload_hash[12..15]=zeros.
  *                Emitted synchronously at the end of create_task on
  *                the success path. Together with TASK_EXIT this lets
- *                the encoder track task lifetimes without polling.
+ *                the energy model track task lifetimes without polling.
  *   CHAN_CREATE: priority=0, src_domain=channel.domain (low 8),
  *                protocol=channel.protocol, channel_id=channel.id,
  *                operation=channel.cap_mask, checksum=channel.owner_task_id,
@@ -81,7 +81,7 @@
  *                payload_hash[8..15]=zeros.
  *                Emitted on the success branch of ipc_connect only —
  *                denials use the existing DENY record. Together
- *                CREATE+CONNECT let the encoder reconstruct the channel
+ *                CREATE+CONNECT let the energy model reconstruct the channel
  *                graph (nodes + edges) from telemetry alone.
  *   DOMAIN_EDGE: priority=0, src_domain=src (low 8), protocol=0,
  *                channel_id=dst (low 8),
@@ -89,7 +89,7 @@
  *                payload_hash[0..3]=added (1 = edge added; reserved for
  *                future "removed" events), payload_hash[4..15]=zeros.
  *                Emitted by every successful domain_edge_set so the
- *                JEPA encoder sees policy mutations as first-class
+ *                energy model sees policy mutations as first-class
  *                events.
  *   FAULT:       priority=0, src_domain=task.domain & 0xFF (0 = no current_task),
  *                protocol=fault_subtype (AUDITOR_FAULT_*),
@@ -123,7 +123,7 @@
  *                Emitted synchronously (no ring) from every step boundary
  *                in services/workflow/workflow.c. The full 64-bit
  *                workflow_id is split across operation and checksum so the
- *                encoder can group a workflow's events without a join
+ *                energy model can group a workflow's events without a join
  *                against the transaction log. WF_EV_BEGIN with a step
  *                index inside [0, step_count) is the per-step INTENT
  *                record, written before the step runs — the pair
@@ -136,7 +136,7 @@
  *                Emitted synchronously from task_end_current before
  *                the TASK_TERMINATED transition, so the caller's task_id
  *                is still queryable. Pairs with TASK_CREATE so the
- *                encoder can compute task lifetimes from telemetry alone.
+ *                energy model can compute task lifetimes from telemetry alone.
  */
 typedef struct __attribute__((packed)) {
     uint32_t magic;           /* AUDITOR_MAGIC                        */
@@ -155,7 +155,7 @@ typedef struct __attribute__((packed)) {
 /* Context passed to auditor_deny() — assembled by ipc.c from channel table.
  *
  * parent_task_id (J5) carries the caller's lineage at deny time so the
- * JEPA encoder can correlate denials with the task that spawned the
+ * energy model can correlate denials with the task that spawned the
  * offender. Pass TASK_PARENT_NONE if current_task is NULL (eg auditor
  * tests calling the path before task_init).
  *
@@ -189,7 +189,7 @@ void auditor_tick(void);
 void auditor_deny(const auditor_deny_info_t *info);
 
 /* Structural events — emitted synchronously (no ring) because they are
- * rare and the encoder needs them to reconstruct the channel/task graph
+ * rare and the energy model needs them to reconstruct the channel/task graph
  * at any timestamp. See auditor.c for field-reuse packing.
  *
  * channel_id     — index in the kernel channel table (0..MAX_IPC_CHANNELS-1)
@@ -222,8 +222,8 @@ void auditor_domain_edge(uint32_t src_domain,
                          uint32_t dst_domain,
                          uint32_t added);
 
-/* Task lifecycle events — emitted synchronously (no ring) so the JEPA
- * encoder sees TASK_CREATE strictly before any subsequent event that
+/* Task lifecycle events — emitted synchronously (no ring) so the energy
+ * model sees TASK_CREATE strictly before any subsequent event that
  * references task_id, and TASK_EXIT strictly before the scheduler
  * transition that retires the task.
  *

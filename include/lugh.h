@@ -81,7 +81,7 @@ typedef enum {
  * parent_task_id semantics (Phase 3 J0):
  *   - TASK_PARENT_NONE = "no parent" (the kernel root task).
  *   - Otherwise: task_id of the task that called create_task() to spawn
- *     this one. The JEPA encoder uses this to reconstruct task lineage
+ *     this one. The energy model uses this to reconstruct task lineage
  *     from telemetry alone — TASK_CREATE and DENY records carry it
  *     forward (see auditor.h for the wire layout). */
 typedef struct {
@@ -134,7 +134,7 @@ void task_end_current(int exit_code) __attribute__((noreturn));
  * auditor_init() runs (auditor_enabled is 0 at that point), so the
  * "every task creation produces a TASK_CREATE event" invariant J1
  * established doesn't hold for the root. Call this after auditor_init
- * to backfill the event so the JEPA-side graph replay
+ * to backfill the event so the graph replay
  * (scripts/reconstruct_graph.py) sees a self-contained stream. */
 void task_emit_kernel_create_event(void);
 
@@ -182,9 +182,9 @@ typedef struct {
 
 /* Transaction log entry for updates.
  *
- * task_id records the owning task at txn-emit time so the JEPA encoder
+ * task_id records the owning task at txn-emit time so the energy model
  * can reconstruct cross-task causality without consulting the scheduler
- * (the auditor stream is the JEPA's only input). 0 = "no task" — same
+ * (the auditor stream is the energy model's only input). 0 = "no task" — same
  * sentinel as task_t.task_id.
  *
  * Layout (344 bytes, 8-byte aligned): txn_id, task_id, operation,

@@ -176,7 +176,7 @@ int create_task(task_t* spec) {
         t->parent_task_id);
 
     /* TASK_CREATE telemetry (Phase 3 J1). Synchronous emission — no ring
-     * — because lineage events are rare and the JEPA encoder needs them
+     * — because lineage events are rare and the energy model needs them
      * to land strictly before any subsequent event that references the
      * new task_id. */
     auditor_task_create(t->task_id, t->parent_task_id, t->cap_mask,

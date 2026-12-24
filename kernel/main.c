@@ -2422,7 +2422,7 @@ void kmain(void) {
     // Initialize scheduler
     rr_scheduler.init(NULL);
 
-    /* Provenance rule: the JEPA encoder trains on telemetry, and the
+    /* Provenance rule: the energy model trains on telemetry, and the
      * self-tests emit records that look like real events. A capture build
      * (-DLUGH_CAPTURE_BUILD) therefore runs none of them.
      * See docs/superpowers/specs/2026-12-15-capture-build-design.md */

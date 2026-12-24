@@ -23,7 +23,7 @@ static ipc_channel_t channels[MAX_IPC_CHANNELS];
 /* ── J6: bounded lineage helpers ────────────────────────────────── */
 
 /* Saturating 4-bit cap — both depth and sibling_count must fit in a
- * nibble (see auditor.h DENY field mapping). 15 = "≥15"; the encoder
+ * nibble (see auditor.h DENY field mapping). 15 = "≥15"; the energy model
  * treats the cap as an upper bound, not an exact count. */
 #define LINEAGE_NIBBLE_MAX 15u
 
@@ -45,7 +45,7 @@ static uint8_t lineage_depth_of(const task_t *t) {
         task_t *parent = task_find(pid);
         if (parent == NULL) {
             /* Chain points at a recycled / vanished slot — treat as
-             * "depth reached" rather than escalate. The encoder sees
+             * "depth reached" rather than escalate. The energy model sees
              * a truncated chain via depth=hops-so-far. */
             return (uint8_t)depth;
         }
@@ -68,7 +68,7 @@ static uint8_t sibling_count_of(const task_t *t) {
         if (&table[i] == t) continue;
         /* TERMINATED tasks are "siblings that used to exist" — keep
          * counting them because they are part of the lineage shape
-         * the encoder sees. Skipping them would make depth/siblings
+         * the energy model sees. Skipping them would make depth/siblings
          * jitter as the table churned. */
         if (table[i].parent_task_id == target_parent) {
             count++;
@@ -130,7 +130,7 @@ static void emit_deny(int src_id, int dst_id,
     d.required_caps = required_caps_for_op(op);
     /* J5/J6: caller's lineage at deny time. current_task may be NULL
      * during pre-task_init self-tests; surface TASK_PARENT_NONE +
-     * depth/sibling 0 in that case so the encoder can distinguish
+     * depth/sibling 0 in that case so the energy model can distinguish
      * "no caller" from a real kernel-rooted task. */
     if (current_task != NULL) {
         d.parent_task_id = current_task->parent_task_id;
@@ -217,7 +217,7 @@ int ipc_create_channel(uint32_t security_level, uint32_t domain,
     channels[channel_id].owner_task_id  = current_task->task_id;
 
     /* Structural event: channel exists from here on. Emit before the
-     * log line so a JEPA replay sees CHAN_CREATE strictly before any
+     * log line so a replay sees CHAN_CREATE strictly before any
      * subsequent MSG/DENY records that reference this channel_id. */
     auditor_chan_create((uint32_t)channel_id,
                         current_task->task_id,

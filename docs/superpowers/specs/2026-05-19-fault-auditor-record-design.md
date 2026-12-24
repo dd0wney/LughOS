@@ -9,13 +9,13 @@
 Phase 4 F2 wired ARM prefetch and data abort handlers to `arm_pabort_diagnose()` /
 `arm_dabort_diagnose()` in `kernel/arch/arm/abort_diag.c`. Those functions call
 `log_message()` — the human-readable serial console — but never write to the binary
-auditor telemetry stream that the JEPA encoder reads. Fault events are therefore
+auditor telemetry stream that the energy model reads. Fault events are therefore
 invisible to `scripts/reconstruct_graph.py` and any downstream model training.
 
 ## Goal
 
 Emit a single new record type, `AUDITOR_REC_FAULT` (type 9), from both abort diagnose
-functions. The record carries enough context for the JEPA encoder to identify the
+functions. The record carries enough context for the energy model to identify the
 faulting task, fault address, fault class (prefetch / data-read / data-write), and
 CPU mode at fault time — without consulting the kernel's in-memory state.
 
@@ -125,7 +125,7 @@ observed at fault time: a register (`fault_pc`, DFAR, DFSR, SPSR), kernel state
 field carries what the fault *means*: the expected outcome, the correct recovery
 action, a scenario or test-case id, or whether the fault was deliberate.
 
-**Why.** The JEPA encoder trains on this stream. A field that encodes the answer
+**Why.** The energy model trains on this stream. A field that encodes the answer
 lets a model score well by reading that field instead of learning from the observed
 state, and the score then says nothing about real faults.
 [llm.asm `04-ring1-kernel-surgeon`](https://github.com/alesha-pro/llm.asm/tree/main/04-ring1-kernel-surgeon)
@@ -144,7 +144,7 @@ instruction-following, not diagnosis.
   observations.
 - Labels for deliberately triggered faults live outside the telemetry stream, in a
   manifest the test harness writes. The manifest maps a record (by `jiffies` and
-  `fault_pc`) to its scenario and expected outcome. The encoder's input loader never
+  `fault_pc`) to its scenario and expected outcome. The energy model's input loader never
   opens the manifest; only the evaluation step joins the two.
 
 **Decided 2026-12-15: training captures come from the capture build
