@@ -285,6 +285,11 @@ jobs:
             exit 1
           fi
 
+      # gcc, because it and its sanitizer libraries are on every runner. The
+      # Makefile uses clang, so the two compilers both see this code.
+      - name: Run host tests
+        run: make host-test HOST_CC=gcc
+
       # The judge decides every boot below, so prove first that it rejects
       # partial, missing and aborted test groups.
       - name: Test the boot-log judge

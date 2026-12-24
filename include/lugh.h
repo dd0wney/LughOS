@@ -206,11 +206,16 @@ uint8_t inb(uint16_t port);
 
 /* Function prototypes */
 void queue_init(priority_queue_t* queue);
+/* Adds a message behind all others of the same or higher priority. Returns 0,
+ * -1 if the queue is full or a pointer is NULL, or -2 if the stored copy was
+ * damaged. The queue is unchanged after an error. On success, msg->checksum
+ * is a checksum of the whole message, while ipc_send stores one of the
+ * payload text only. */
 int queue_push(priority_queue_t* queue, message_t* msg);
 /* Removes the first message. Returns 0 with the message in *msg, -1 if the
- * queue is empty, or -2 if the message was damaged: it is discarded, *msg is
- * unchanged, and the next call returns the message behind it. msg must not
- * point into the queue, because the messages move. */
+ * queue is empty or a pointer is NULL, or -2 if the message was damaged: it
+ * is discarded, *msg is unchanged, and the next call returns the message
+ * behind it. msg must not point into the queue, because the messages move. */
 int queue_pop(priority_queue_t* queue, message_t* msg);
 
 /* Data integrity functions per NASA Power of Ten rule 6 */
