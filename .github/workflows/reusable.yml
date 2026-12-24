@@ -165,6 +165,14 @@ jobs:
           chmod +x ./scripts/run_tests.sh
           ./scripts/run_tests.sh
 
+      # Builds kernels with a hostile user program, so it needs the toolchain
+      # and runs here and not in the test job.
+      - name: Test that a user program cannot reach the kernel
+        if: inputs.run-tests && matrix.architecture != 'riscv'
+        env:
+          ARCH: ${{ matrix.architecture }}
+        run: python3 scripts/test_user_isolation.py "$ARCH"
+
       # `with:` values are not shell, so interpolating the matrix value
       # here carries no injection risk. Only `run:` blocks need the env
       # indirection.
