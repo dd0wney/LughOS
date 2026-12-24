@@ -935,6 +935,50 @@ static void test_message_queue(void) {
     log_message(LOG_INFO, "Message queue tests: %d/4 passed\n", pass);
 }
 
+/* ── Message transport tests ──────────────────────────────────────
+ *
+ * A long message must stay inside its own buffer. */
+static void test_message_transport(void) {
+    message_t in;
+    int pass = 0;
+
+    log_message(LOG_INFO, "Testing message transport...\n");
+
+    /* Subtest 1: a long message does not change the message beside it. User
+     * programs choose the length, so an overflow here is an attack path. */
+    {
+        nng_msg_t *longest = NULL;
+        nng_msg_t *beside = NULL;
+        const void *body;
+        int rc;
+        int len;
+        make_queue_message(&in, PRIORITY_LOW, OP_ADD_TASK);
+        memset(in.payload, 'A', MAX_MSG_SIZE - 1u);
+        rc = nng_msg_alloc(&longest, 0);
+        rc |= nng_msg_alloc(&beside, 0);
+        rc |= nng_msg_append(beside, "beside", 7u);
+        body = nng_msg_body(beside);
+        rc |= nng_msg_append(longest, in.payload, MAX_MSG_SIZE);
+        len = nng_msg_len(beside);
+        /* Compare the pointer first: after an overflow it is not usable. */
+        if (rc == NNG_OK && len == 7 && nng_msg_body(beside) == body &&
+            strcmp((const char *)body, "beside") == 0) {
+            log_message(LOG_INFO,
+                "Transport test 1 PASS: %u bytes stayed in their buffer\n",
+                MAX_MSG_SIZE);
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Transport test 1 FAIL: rc=%d, message beside has length %d (expected 7)\n",
+                rc, len);
+        }
+        nng_msg_free(longest);
+        nng_msg_free(beside);
+    }
+
+    log_message(LOG_INFO, "Message transport tests: %d/1 passed\n", pass);
+}
+
 /* ── test_mmu_protection (Phase 3 B6) ─────────────────────────────
  *
  * The "real" B6 — trigger a deliberate access violation from user
@@ -2035,6 +2079,7 @@ void kmain(void) {
     test_task_lifecycle();
     test_frame_allocator();
     test_message_queue();
+    test_message_transport();
     test_mmu_protection();
     test_fault_telemetry();
     test_transactional_storage();

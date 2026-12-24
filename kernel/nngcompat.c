@@ -233,7 +233,9 @@ int nng_msg_alloc(nng_msg_t **msgp, size_t size) {
     nng_msg_t *msg = (nng_msg_t *)alloc_memory(sizeof(nng_msg_t));
     if (!msg) return NNG_ENOMEM;
 
-    void *buf = alloc_memory(size > 0 ? size : 8u);
+    /* Always the full size, whatever the caller asked for: nng_msg_append
+     * lets every message grow to MSG_BUFFER_SIZE. */
+    void *buf = alloc_memory(MSG_BUFFER_SIZE);
     if (!buf) { free_memory(msg); return NNG_ENOMEM; }
 
     msg->body = buf; msg->body_len = 0;
