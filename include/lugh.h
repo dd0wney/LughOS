@@ -209,7 +209,8 @@ void queue_init(priority_queue_t* queue);
 int queue_push(priority_queue_t* queue, message_t* msg);
 /* Removes the first message. Returns 0 with the message in *msg, -1 if the
  * queue is empty, or -2 if the message was damaged: it is discarded, *msg is
- * unchanged, and the next call returns the message behind it. */
+ * unchanged, and the next call returns the message behind it. msg must not
+ * point into the queue, because the messages move. */
 int queue_pop(priority_queue_t* queue, message_t* msg);
 
 /* Data integrity functions per NASA Power of Ten rule 6 */

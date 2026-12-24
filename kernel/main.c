@@ -888,7 +888,9 @@ static void test_message_queue(void) {
         int push_rc;
         int damaged_rc;
         int next_rc;
-        uint32_t leaked;
+        uint32_t changed = 0u;
+        uint32_t i;
+        const uint8_t *out_bytes = (const uint8_t *)&out;
         queue_init(&test_queue);
         make_queue_message(&in, PRIORITY_HIGH, 1u);
         push_rc = queue_push(&test_queue, &in);
@@ -897,20 +899,22 @@ static void test_message_queue(void) {
         test_queue.messages[0].payload[0] =
             (char)(test_queue.messages[0].payload[0] ^ 1);
 
-        make_queue_message(&out, PRIORITY_LOW, 77u);
+        memset(&out, 0x5A, sizeof(out));
         damaged_rc = queue_pop(&test_queue, &out);
-        leaked = out.operation;
+        for (i = 0u; i < sizeof(out); i++) {
+            if (out_bytes[i] != 0x5Au) changed++;
+        }
         next_rc = queue_pop(&test_queue, &out);
-        if (push_rc == 0 && damaged_rc == -2 && leaked == 77u &&
+        if (push_rc == 0 && damaged_rc == -2 && changed == 0u &&
             next_rc == 0 && out.operation == 2u && test_queue.count == 0) {
             log_message(LOG_INFO,
                 "Queue test 4 PASS: damaged message discarded, next one delivered\n");
             pass++;
         } else {
             log_message(LOG_ERROR,
-                "Queue test 4 FAIL: push=%d damaged=%d out=%u next=%d operation=%u count=%d "
-                "(expected 0, -2, 77, 0, 2, 0)\n",
-                push_rc, damaged_rc, leaked, next_rc, out.operation, test_queue.count);
+                "Queue test 4 FAIL: push=%d damaged=%d changed=%u next=%d operation=%u count=%d "
+                "(expected 0, -2, 0, 0, 2, 0)\n",
+                push_rc, damaged_rc, changed, next_rc, out.operation, test_queue.count);
         }
     }
 
