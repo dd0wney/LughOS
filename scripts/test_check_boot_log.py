@@ -32,7 +32,9 @@ GOOD = """\
 [00000003] Ten step tests: 10/10 passed
 [00000004] NNG pattern tests: PASS (28/28)
 [00000004] Update test PASS: all 5 workflow steps committed
+Hello from LughOS user mode!
 [00000005] User IPC: op=0x00000200 denied/failed (rv=-7)
+[00000005] SYS_EXIT: task=6 exit_code=0
 """
 
 
@@ -72,6 +74,8 @@ CASES = [
     ("failed assertion", GOOD + "[00000005] ASSERTION FAILED: ptr at a.c:1\n",
      KERNEL, 1, "ASSERTION FAILED: ptr"),
     ("panic", GOOD + "KERNEL PANIC\n", KERNEL, 1, "PANIC"),
+    ("QEMU stopped", GOOD + "qemu: fatal: invalid tss type\n", KERNEL, 1,
+     "qemu: fatal"),
     ("boot stopped early", without("Update test PASS"), KERNEL, 1,
      "Update test PASS"),
     ("empty log", "", KERNEL, 1, "Update test PASS"),
@@ -86,6 +90,9 @@ CASES = [
         "Auditor test: record emitted",
         "Task lifecycle test PASS",
         "Fault telemetry test: 2 records emitted",
+        "Hello from LughOS user mode!",
+        "User IPC: op=0x00000200 denied",
+        "SYS_EXIT: task=",
     )
 ]
 

@@ -26,6 +26,6 @@ _start:
     pushl $3               /* SYS_EXIT */
     call syscall
     
-    /* Should never reach here, but just in case */
-1:  hlt
-    jmp 1b
+    /* SYS_EXIT returns until the kernel can switch away from a task that
+     * ended. Not hlt: that is privileged, and the fault stops the kernel. */
+1:  jmp 1b

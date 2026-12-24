@@ -15,8 +15,25 @@ struct gdt_ptr {
     uint32_t base;
 } __attribute__((packed));
 
-static struct gdt_entry gdt_entries[5] __attribute__((aligned(8)));
+/* 32-bit task state segment. LughOS switches tasks in software, so the CPU
+ * reads only ss0 and esp0 from it: the stack to use when an interrupt or a
+ * system call arrives while user code runs. */
+struct tss {
+    uint32_t link;
+    uint32_t esp0, ss0;
+    uint32_t unused[22];
+    uint16_t trap;
+    uint16_t iomap_base;
+} __attribute__((packed));
+
+_Static_assert(sizeof(struct tss) == 104, "the CPU defines the TSS layout");
+
+#define KERNEL_DATA_SELECTOR 0x10u
+#define TSS_SELECTOR         0x28u
+
+static struct gdt_entry gdt_entries[6] __attribute__((aligned(8)));
 static struct gdt_ptr   gdt_ptr;
+static struct tss       tss __attribute__((aligned(8)));
 
 /* Defined in gdt_load.S */
 extern void gdt_flush(struct gdt_ptr *ptr);
@@ -48,6 +65,17 @@ void gdt_init(void) {
     gdt_set_entry(3, 0, 0xFFFFF,  0xFA, 0xCF); /* 0x18: user code  DPL=3  */
     gdt_set_entry(4, 0, 0xFFFFF,  0xF2, 0xCF); /* 0x20: user data  DPL=3  */
 
+    /* Not a code or data segment (S=0), so limit is in bytes (G=0). An I/O map
+     * that starts at the limit means that user code may use no port. */
+    tss.ss0        = KERNEL_DATA_SELECTOR;
+    tss.iomap_base = (uint16_t)sizeof(tss);
+    gdt_set_entry(5, (uint32_t)&tss, sizeof(tss) - 1u, 0x89, 0x00); /* 0x28 */
+
     gdt_flush(&gdt_ptr);
+    __asm__ volatile("ltr %w0" : : "r"(TSS_SELECTOR));
     log_message(LOG_INFO, "GDT installed, CS=0x%x\n", (unsigned int)read_cs());
+}
+
+void tss_set_kernel_stack(uint32_t top) {
+    tss.esp0 = top;
 }

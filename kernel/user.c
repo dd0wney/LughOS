@@ -1,5 +1,6 @@
 #include "lugh.h"
 #include "console.h"
+#include "interrupt.h"
 
 /**
  * Switch to user mode with proper validation
@@ -39,6 +40,16 @@ void switch_to_user_mode(uint32_t user_eip, uint32_t user_esp) {
         return;
     }
     
+#if defined(__i386__)
+    /* The boot stack is lost after this, so the first system call needs the
+     * kernel stack of the task. A task can be without one: see create_task. */
+    if (current_task == NULL || current_task->kernel_stack_top == 0u) {
+        log_message(LOG_ERROR, "User mode needs a task with a kernel stack");
+        return;
+    }
+    tss_set_kernel_stack(current_task->kernel_stack_top);
+#endif
+
     log_message(LOG_INFO, "Switching to user mode: eip=0x%x, esp=0x%x", (unsigned int)user_eip, (unsigned int)user_esp);
     
     // Transition to user mode (will not return)

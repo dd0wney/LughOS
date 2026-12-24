@@ -271,6 +271,7 @@ void task_yield(void) {
 #if defined(__arm__)
     arm_context_switch(prev, next);
 #elif defined(__i386__)
+    tss_set_kernel_stack(next->kernel_stack_top);
     x86_context_switch(prev, next);
 #endif
     splx(old);
