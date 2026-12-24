@@ -5,7 +5,7 @@
 
 ## Intent
 
-The JEPA encoder trains on the auditor telemetry stream. Today every boot runs
+The energy model trains on the auditor telemetry stream. Today every boot runs
 the self-tests in `kernel/main.c`, and they emit records that look like real
 events: two fabricated `AUDITOR_REC_FAULT` records (`fault_pc` `0xDEAD0000` and
 `0xCAFE0000`), provoked DENY records, a `DOMAIN_EDGE` record, and so on. Nothing

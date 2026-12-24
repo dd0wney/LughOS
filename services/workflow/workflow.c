@@ -79,7 +79,7 @@ static void wf_copy_field(char *dst, size_t dst_size, const char *src) {
  *
  * Two sinks, on purpose. The transaction log is the in-kernel journal that
  * an operator or a supervisor task can read back. The auditor record is the
- * off-box telemetry stream the JEPA encoder consumes. They carry the same
+ * off-box telemetry stream the energy model consumes. They carry the same
  * facts in different shapes, and neither is derivable from the other: the
  * txn ring drops its oldest entry under pressure, and the auditor stream
  * has no bounded-history guarantee at all. */

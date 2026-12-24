@@ -5,7 +5,7 @@
  *          a single load + shift + AND, and bounded loops everywhere.
  *
  * Telemetry: every successful domain_edge_set emits an AUDITOR_REC_DOMAIN_EDGE
- *          record so the JEPA encoder sees policy mutations as first-class
+ *          record so the energy model sees policy mutations as first-class
  *          events alongside MSG / DENY / CHAN_CREATE / CHAN_CONNECT.
  */
 

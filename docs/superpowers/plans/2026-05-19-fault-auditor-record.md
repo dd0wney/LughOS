@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Wire ARM abort handlers to emit a new `AUDITOR_REC_FAULT` (type 9) binary telemetry record so fault events appear in the auditor stream the JEPA encoder reads.
+**Goal:** Wire ARM abort handlers to emit a new `AUDITOR_REC_FAULT` (type 9) binary telemetry record so fault events appear in the auditor stream the energy model reads.
 
 **Architecture:** Single record type with a `fault_subtype` field (pabort / dabort-read / dabort-write) packed into the `protocol` byte, following the established field-reuse-per-type pattern. The emitter (`emit_fault_record`) is synchronous and bypasses the ring buffer — identical to TASK_CREATE / CHAN_CREATE. Python scripts are updated to recognise type 9 without asserting its presence in CI.
 

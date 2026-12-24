@@ -14,7 +14,7 @@
 #define CAP_ALL             0x0Fu     /* convenience: every capability         */
 
 /* Denial reason codes embedded in auditor_deny_info_t.reason.
- * Values are stable — the JEPA encoder treats them as class labels. */
+ * Values are stable — the energy model treats them as class labels. */
 #define DENY_CAP_SEND       1u  /* ipc_send: CAP_IPC_SEND missing          */
 #define DENY_CAP_RECV       2u  /* ipc_recv: CAP_IPC_RECV missing          */
 #define DENY_CAP_PRIV       3u  /* ipc_send: CAP_PRIVILEGED_OP missing     */

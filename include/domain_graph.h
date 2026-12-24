@@ -29,7 +29,7 @@ int  domain_edge_allowed(uint32_t src, uint32_t dst);
 
 /* Returns 0 on success, -1 on out-of-range domain, -2 if sealed.
  * On success, also emits an AUDITOR_REC_DOMAIN_EDGE record so policy
- * mutations are auditable in the JEPA stream. */
+ * mutations are auditable in the telemetry stream. */
 int  domain_edge_set(uint32_t src, uint32_t dst);
 
 /* Seals the matrix — subsequent domain_edge_set returns -2. Idempotent. */
