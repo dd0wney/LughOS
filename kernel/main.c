@@ -142,7 +142,7 @@ void test_energy_grid_alert(void) {
     memcpy(alert.payload, payload, payload_len + 1); // +1 for null terminator
     
     // Validate the message with our updated security validation
-    log_message(LOG_INFO, "Grid Alert - Priority: %d, Operation: 0x%x, Payload: %s\n", 
+    log_message(LOG_INFO, "Grid Alert - Priority: %u, Operation: 0x%x, Payload: %s\n",
                alert.priority, alert.operation, alert.payload);
     
     if (validate_message(&alert)) {

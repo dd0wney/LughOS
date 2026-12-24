@@ -137,12 +137,19 @@ typedef enum {
 
 /* Message structure for prioritized IPC */
 typedef struct {
-    msg_priority_t priority;
+    uint32_t priority;              /* msg_priority_t; an enum is 1 byte on ARM */
     uint32_t operation;             /* OP_SCHEDULE, OP_GRID_ALERT, etc. */
     uint32_t checksum;              /* Integrity check per NASA Power of Ten rule 6 */
     uint32_t _padding1;             /* Explicit padding per CERT DCL39-C */
     char payload[MAX_MSG_SIZE];     /* Always terminated with '\0' per CERT STR31-C */
 } message_t;
+
+/* The kernel and the user library each declare message_t, and other
+ * languages may too, so its layout must not depend on the compiler. */
+_Static_assert(sizeof(((message_t *)0)->priority) == sizeof(uint32_t),
+               "message_t.priority must be 32 bits on every architecture");
+_Static_assert(sizeof(message_t) == 16u + MAX_MSG_SIZE,
+               "message_t must have no hidden padding");
 
 /* Priority queue for messages */
 typedef struct {
