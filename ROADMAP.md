@@ -30,3 +30,21 @@ Each of the first four steps needs the one before it. The witness does not depen
 5. **The witness.** Extend the independent view of memory from the domain rules to tasks, capabilities, and channels. Then link the records into a hash chain.
 
 These come later, and their order is open: capabilities with time limits and revocation, live replacement of a service under load, the root key of the owner, and a minimal reference target beside Linux.
+
+## The energy model
+
+The witness compares two views of the system: the audit records that the kernel sends, and the memory of the kernel that the host reads. Not every difference has an exact rule. An energy-based model can score the rest. It gives one number, the energy, which is low when the views agree and high when they do not.
+
+No model exists in this repository yet. The audit records, the capture build, and a way to read the memory in QEMU exist. Labelled captures of deliberate faults and attacks do not, and step 2 needs them first. The order is fixed, and each step must earn the next one:
+
+1. **Exact rules.** Where a rule exists, the rule decides, as `scripts/witness.py` does today for the domain matrix. A rule needs no training, and anyone can check its verdict. A model never overrules it.
+2. **A simple energy model.** It covers what has no rule. The records are small and structured, so a small model is the right start, for example one that scores each record from the records before it. It is worth keeping only if it finds faults that the rules miss. Then it is the baseline for step 3.
+3. **JEPA.** A joint-embedding predictive architecture is one type of energy-based model. Its energy is the prediction error between encoded views, which can help with large and noisy input such as raw memory. It replaces the baseline only if it passes all three gates.
+
+The gates compare JEPA with the baseline on the same input and the same held-out captures. Before the first comparison, write down the rate of false alarms, the kinds of faults and attacks, the number of examples of each kind, the number of training runs, and the limits for collapse. Every training run must pass, not only the best one or the average:
+
+* **It finds more.** At the same rate of false alarms, it detects more of the faults and attacks than the baseline.
+* **It has no worse false negatives.** For each kind of fault or attack, it misses no more than the baseline does. A better total must not hide a blind spot: JEPA can learn to ignore what it cannot predict, and the small change that it ignores can be the attack.
+* **It has not collapsed.** Different inputs keep different encodings. The variance of each dimension and the rank of the encodings on held-out captures stay above their limits. A collapsed model gives every input a low energy.
+
+Every model trains only on captures that pass `scripts/check_capture_stream.py --expect clean`. That check is necessary but not sufficient: the test program still provokes a DENY and a MSG record in each capture, as the [design of the capture build](docs/superpowers/specs/2026-12-15-capture-build-design.md) explains. The labels of deliberate faults stay outside the stream, as the [design of the fault record](docs/superpowers/specs/2026-05-19-fault-auditor-record-design.md) requires.
