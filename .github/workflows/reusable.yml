@@ -290,6 +290,16 @@ jobs:
             exit 1
           fi
 
+      # gcc, because it and its sanitizer libraries are on every runner. The
+      # Makefile uses clang, so the two compilers both see this code.
+      - name: Run host tests
+        run: make host-test HOST_CC=gcc
+
+      # The judge decides every boot below, so prove first that it rejects
+      # partial, missing and aborted test groups.
+      - name: Test the boot-log judge
+        run: python3 scripts/test_check_boot_log.py
+
       - name: Run unit tests
         env:
           ARCHITECTURES: ${{ inputs.architectures }}
@@ -394,6 +404,20 @@ jobs:
             echo "::error::${failed} capture check(s) failed"
             exit 1
           fi
+
+      # Reads the memory of the kernel from the host and compares it with the
+      # audit records: while the kernel runs on ARM, and after QEMU stops on
+      # x86. RISC-V does not boot far enough for this.
+      - name: Test the witness
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
+        run: |
+          for arch in $(printf '%s' "$ARCHITECTURES" | jq -r '.[]'); do
+            case "$arch" in
+              x86|arm) python3 scripts/test_witness.py "$arch" ;;
+              *) echo "witness: ${arch} not exercised" ;;
+            esac
+          done
 
       - name: Upload test reports
         if: always()

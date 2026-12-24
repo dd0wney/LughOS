@@ -145,7 +145,7 @@ void test_energy_grid_alert(void) {
     memcpy(alert.payload, payload, payload_len + 1); // +1 for null terminator
     
     // Validate the message with our updated security validation
-    log_message(LOG_INFO, "Grid Alert - Priority: %d, Operation: 0x%x, Payload: %s\n", 
+    log_message(LOG_INFO, "Grid Alert - Priority: %u, Operation: 0x%x, Payload: %s\n",
                alert.priority, alert.operation, alert.payload);
     
     if (validate_message(&alert)) {
@@ -767,6 +767,304 @@ void test_frame_allocator(void) {
     free_frame(f3);
     free_frame(f4);
     log_message(LOG_INFO, "Frame allocator tests: %d/3 passed\n", pass);
+}
+
+/* ── test_message_queue ────────────────────────────────────────────
+ * Pins the behaviour of queue_init, queue_push and queue_pop
+ * (services/scheduler/utils.c), so that a replacement of that file can be
+ * judged by the boot log. */
+
+/* Static because it is 147 KB: no stack or kernel allocator can hold it. */
+static priority_queue_t test_queue;
+
+static void make_queue_message(message_t *msg, uint32_t priority,
+                               uint32_t operation) {
+    static const char text[] = "QUEUE_TEST";
+    uint32_t i;
+    msg->priority  = priority;
+    msg->operation = operation;
+    msg->checksum  = 0u;
+    msg->_padding1 = 0u;
+    for (i = 0u; i < MAX_MSG_SIZE; i++) {
+        msg->payload[i] = (i < sizeof(text)) ? text[i] : '\0';
+    }
+}
+
+static void test_message_queue(void) {
+    log_message(LOG_INFO, "Testing message queue...\n");
+    int pass = 0;
+    message_t in;
+    message_t out;
+
+    /* Subtest 1: pops follow priority, and equal priorities keep push order */
+    {
+        static const uint32_t priorities[4] = {
+            PRIORITY_LOW, PRIORITY_HIGH, PRIORITY_MEDIUM, PRIORITY_HIGH
+        };
+        uint32_t popped[4] = { 0u, 0u, 0u, 0u };
+        int rc = 0;
+        uint32_t i;
+        queue_init(&test_queue);
+        for (i = 0u; i < 4u; i++) {
+            make_queue_message(&in, priorities[i], i + 1u);
+            rc |= queue_push(&test_queue, &in);
+        }
+        for (i = 0u; i < 4u; i++) {
+            make_queue_message(&out, PRIORITY_LOW, 0u);
+            rc |= queue_pop(&test_queue, &out);
+            popped[i] = out.operation;
+        }
+        if (rc == 0 && popped[0] == 2u && popped[1] == 4u &&
+            popped[2] == 3u && popped[3] == 1u) {
+            log_message(LOG_INFO,
+                "Queue test 1 PASS: pop order 2,4,3,1 follows priority\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Queue test 1 FAIL: rc=%d pop order %u,%u,%u,%u (expected 2,4,3,1)\n",
+                rc, popped[0], popped[1], popped[2], popped[3]);
+        }
+    }
+
+    /* Subtest 2: queue_init empties a used queue, and a pop from an empty
+     * queue fails and leaves the caller's message alone. The count is set
+     * first because subtest 1 leaves it at 0, so a queue_init that did
+     * nothing would otherwise pass. */
+    {
+        int rc;
+        test_queue.count = 5;
+        queue_init(&test_queue);
+        make_queue_message(&out, PRIORITY_LOW, 77u);
+        rc = queue_pop(&test_queue, &out);
+        if (rc == -1 && test_queue.count == 0 && out.operation == 77u) {
+            log_message(LOG_INFO,
+                "Queue test 2 PASS: pop from an empty queue refused\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Queue test 2 FAIL: rc=%d count=%d operation=%u (expected -1, 0, 77)\n",
+                rc, test_queue.count, out.operation);
+        }
+    }
+
+    /* Subtest 3: a full queue refuses a push, one pop makes room for one
+     * push, and every other message survives both. The queue is drained to
+     * prove that: the return codes and the count alone do not show a
+     * refused push that wrote to a slot, or an accepted one that did not. */
+    {
+        int fill_rc = 0;
+        int drain_rc = 0;
+        int refused;
+        int again = -1;
+        uint32_t misplaced = 0u;
+        uint32_t i;
+        queue_init(&test_queue);
+        for (i = 0u; i < MAX_QUEUE_SIZE; i++) {
+            make_queue_message(&in, PRIORITY_LOW, i);
+            fill_rc |= queue_push(&test_queue, &in);
+        }
+        make_queue_message(&in, PRIORITY_LOW, MAX_QUEUE_SIZE);
+        refused = queue_push(&test_queue, &in);
+        for (i = 0u; i <= MAX_QUEUE_SIZE; i++) {
+            make_queue_message(&out, PRIORITY_LOW, 9999u);
+            drain_rc |= queue_pop(&test_queue, &out);
+            if (out.operation != i) misplaced++;
+            if (i == 0u) again = queue_push(&test_queue, &in);
+        }
+        if (fill_rc == 0 && refused == -1 && again == 0 && drain_rc == 0 &&
+            misplaced == 0u && test_queue.count == 0) {
+            log_message(LOG_INFO,
+                "Queue test 3 PASS: push %d refused, accepted after one pop, order kept\n",
+                MAX_QUEUE_SIZE + 1);
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Queue test 3 FAIL: fill=%d refused=%d again=%d drain=%d misplaced=%u count=%d\n",
+                fill_rc, refused, again, drain_rc, misplaced, test_queue.count);
+        }
+    }
+
+    /* Subtest 4: a message with one changed bit in any field is reported and
+     * discarded. It must not reach the caller, and it must not block the
+     * message behind it. tests/host/test_queue.c does this for every bit. */
+    {
+        static const uint32_t damaged_at[] = {
+            offsetof(message_t, priority), offsetof(message_t, operation),
+            offsetof(message_t, checksum), offsetof(message_t, payload),
+            sizeof(message_t) - 1u,
+        };
+        const uint32_t fields = sizeof(damaged_at) / sizeof(damaged_at[0]);
+        const uint8_t *out_bytes = (const uint8_t *)&out;
+        uint32_t handled = 0u;
+        uint32_t f;
+        for (f = 0u; f < fields; f++) {
+            int push_rc;
+            int damaged_rc;
+            int next_rc;
+            uint32_t changed = 0u;
+            uint32_t i;
+            queue_init(&test_queue);
+            make_queue_message(&in, PRIORITY_HIGH, 1u);
+            push_rc = queue_push(&test_queue, &in);
+            make_queue_message(&in, PRIORITY_LOW, 2u);
+            push_rc |= queue_push(&test_queue, &in);
+            ((uint8_t *)&test_queue.messages[0])[damaged_at[f]] ^= 1u;
+
+            memset(&out, 0x5A, sizeof(out));
+            damaged_rc = queue_pop(&test_queue, &out);
+            for (i = 0u; i < sizeof(out); i++) {
+                if (out_bytes[i] != 0x5Au) changed++;
+            }
+            next_rc = queue_pop(&test_queue, &out);
+            if (push_rc == 0 && damaged_rc == -2 && changed == 0u &&
+                next_rc == 0 && out.operation == 2u && test_queue.count == 0) {
+                handled++;
+            } else {
+                log_message(LOG_ERROR,
+                    "Queue test 4 FAIL: byte %u push=%d damaged=%d changed=%u next=%d "
+                    "operation=%u count=%d (expected 0, -2, 0, 0, 2, 0)\n",
+                    damaged_at[f], push_rc, damaged_rc, changed, next_rc,
+                    out.operation, test_queue.count);
+            }
+        }
+        if (handled == fields) {
+            log_message(LOG_INFO,
+                "Queue test 4 PASS: damage in %u fields discarded, next message delivered\n",
+                fields);
+            pass++;
+        }
+    }
+
+    log_message(LOG_INFO, "Message queue tests: %d/4 passed\n", pass);
+}
+
+/* ── Message transport tests ──────────────────────────────────────
+ *
+ * What ipc_send puts into a channel must come out of ipc_recv unchanged,
+ * and a long message must stay inside its own buffer. */
+static bool same_message(const message_t *a, const message_t *b) {
+    return a->priority == b->priority && a->operation == b->operation &&
+           strcmp(a->payload, b->payload) == 0;
+}
+
+static void test_message_transport(void) {
+    message_t in;
+    message_t out;
+    int pass = 0;
+
+    log_message(LOG_INFO, "Testing message transport...\n");
+
+    /* Subtest 1: a long message does not change the message beside it. User
+     * programs choose the length, so an overflow here is an attack path. */
+    {
+        nng_msg_t *longest = NULL;
+        nng_msg_t *beside = NULL;
+        const void *body;
+        int rc;
+        int len;
+        make_queue_message(&in, PRIORITY_LOW, OP_ADD_TASK);
+        memset(in.payload, 'A', MAX_MSG_SIZE - 1u);
+        rc = nng_msg_alloc(&longest, 0);
+        rc |= nng_msg_alloc(&beside, 0);
+        rc |= nng_msg_append(beside, "beside", 7u);
+        body = nng_msg_body(beside);
+        rc |= nng_msg_append(longest, in.payload, MAX_MSG_SIZE);
+        len = nng_msg_len(beside);
+        /* Compare the pointer first: after an overflow it is not usable. */
+        if (rc == NNG_OK && len == 7 && nng_msg_body(beside) == body &&
+            strcmp((const char *)body, "beside") == 0) {
+            log_message(LOG_INFO,
+                "Transport test 1 PASS: %u bytes stayed in their buffer\n",
+                MAX_MSG_SIZE);
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Transport test 1 FAIL: rc=%d, message beside has length %d (expected 7)\n",
+                rc, len);
+        }
+        nng_msg_free(longest);
+        nng_msg_free(beside);
+    }
+
+    /* Subtest 2: a short and a longest message arrive as they were sent. */
+    {
+        int tx = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PUSH0);
+        int rx = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PULL0);
+        int setup = ipc_connect(tx, rx);
+        int ok = 0;
+        int i;
+        for (i = 0; i < 2; i++) {
+            int sent;
+            int received;
+            make_queue_message(&in, PRIORITY_MEDIUM, OP_SCHEDULE);
+            if (i == 1) memset(in.payload, 'B', MAX_MSG_SIZE - 1u);
+            memset(&out, 0x5A, sizeof(out));
+            sent = ipc_send(tx, &in);
+            received = ipc_recv(rx, &out, true);
+            if (setup == 0 && sent == 0 && received == 0 && same_message(&in, &out)) {
+                ok++;
+            } else {
+                log_message(LOG_ERROR,
+                    "Transport test 2 FAIL: message %d setup=%d send=%d recv=%d (expected 0)\n",
+                    i, setup, sent, received);
+            }
+        }
+        if (ok == 2) {
+            log_message(LOG_INFO,
+                "Transport test 2 PASS: short and longest message received intact\n");
+            pass++;
+        }
+        ipc_close_channel(tx);
+        ipc_close_channel(rx);
+    }
+
+    /* Subtest 3: a message that changes on the way is reported, and the next
+     * one still arrives. A raw socket sends the damaged one, because ipc_send
+     * has no way to do so. */
+    {
+        nng_socket_t raw;
+        nng_socket_t rx_socket;
+        nng_msg_t *damaged = NULL;
+        nng_msg_t *good = NULL;
+        int damaged_rc;
+        int good_rc;
+        int rc = nng_socket_create(&raw, NNG_PROTO_PUSH0);
+        /* The channel takes the socket slot that this frees, which is the
+         * only way to name the socket of a channel from outside ipc.c. */
+        int rx;
+        int slot;
+        rc |= nng_socket_create(&rx_socket, NNG_PROTO_PULL0);
+        slot = rx_socket.id;
+        rc |= nng_socket_close(&rx_socket);
+        rx = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PULL0);
+        rx_socket.id = slot;
+        rc |= nng_connect(&raw, &rx_socket);
+
+        make_queue_message(&in, PRIORITY_LOW, OP_SCHEDULE);
+        in.checksum = calculate_checksum(in.payload, strlen(in.payload));
+        rc |= lugh_message_to_nng(&in, &damaged);
+        rc |= lugh_message_to_nng(&in, &good);
+        if (rc == NNG_OK) {     /* the last character of the text */
+            ((uint8_t *)nng_msg_body(damaged))[nng_msg_len(damaged) - 2] ^= 1u;
+        }
+        rc |= nng_send(&raw, damaged, 0);
+        rc |= nng_send(&raw, good, 0);
+        damaged_rc = ipc_recv(rx, &out, true);
+        good_rc = ipc_recv(rx, &out, true);
+        if (rc == NNG_OK && damaged_rc == -6 && good_rc == 0 && same_message(&in, &out)) {
+            log_message(LOG_INFO,
+                "Transport test 3 PASS: damaged message reported, next one received\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Transport test 3 FAIL: setup=%d damaged=%d next=%d (expected 0, -6, 0)\n",
+                rc, damaged_rc, good_rc);
+        }
+        ipc_close_channel(rx);
+        nng_socket_close(&raw);
+    }
+
+    log_message(LOG_INFO, "Message transport tests: %d/3 passed\n", pass);
 }
 
 /* ── test_mmu_protection (Phase 3 B6) ─────────────────────────────
@@ -1874,6 +2172,8 @@ void kmain(void) {
     test_task_caps();
     test_task_lifecycle();
     test_frame_allocator();
+    test_message_queue();
+    test_message_transport();
     test_mmu_protection();
     test_fault_telemetry();
     test_transactional_storage();

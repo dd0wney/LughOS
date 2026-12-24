@@ -233,7 +233,9 @@ int nng_msg_alloc(nng_msg_t **msgp, size_t size) {
     nng_msg_t *msg = (nng_msg_t *)alloc_memory(sizeof(nng_msg_t));
     if (!msg) return NNG_ENOMEM;
 
-    void *buf = alloc_memory(size > 0 ? size : 8u);
+    /* Always the full size, whatever the caller asked for: nng_msg_append
+     * lets every message grow to MSG_BUFFER_SIZE. */
+    void *buf = alloc_memory(MSG_BUFFER_SIZE);
     if (!buf) { free_memory(msg); return NNG_ENOMEM; }
 
     msg->body = buf; msg->body_len = 0;
@@ -550,7 +552,14 @@ int validate_message(const message_t *msg) {
     return 1;
 }
 
-/* ── LughOS ↔ NNG message conversion ─────────────────────────── */
+/* ── LughOS ↔ NNG message conversion ───────────────────────────
+ *
+ * Body: priority (1 byte), operation (4), checksum (4), then the payload text
+ * with its '\0'. The checksum of the sender travels with the message, so that
+ * ipc_recv can tell if the payload changed on the way. */
+#define WIRE_OPERATION 1u
+#define WIRE_CHECKSUM  5u
+#define WIRE_PAYLOAD   9u
 
 int lugh_message_to_nng(const message_t *lugh_msg, nng_msg_t **nng_msg) {
     if (!lugh_msg || !nng_msg) return NNG_EINVAL;
@@ -565,22 +574,25 @@ int lugh_message_to_nng(const message_t *lugh_msg, nng_msg_t **nng_msg) {
     if (rv == NNG_OK)
         rv = nng_msg_append(*nng_msg, &operation, sizeof(operation));
     if (rv == NNG_OK)
+        rv = nng_msg_append(*nng_msg, &lugh_msg->checksum, sizeof(lugh_msg->checksum));
+    if (rv == NNG_OK)
         rv = nng_msg_append(*nng_msg, lugh_msg->payload, plen + 1u);
     if (rv != NNG_OK) { nng_msg_free(*nng_msg); return rv; }
     return NNG_OK;
 }
 
 int nng_message_to_lugh(const nng_msg_t *nng_msg, message_t *lugh_msg) {
-    if (!nng_msg || !lugh_msg || !nng_msg->body || nng_msg->body_len < 5u)
+    if (!nng_msg || !lugh_msg || !nng_msg->body || nng_msg->body_len < WIRE_PAYLOAD)
         return NNG_EINVAL;
 
     const uint8_t *body = (const uint8_t *)nng_msg->body;
     lugh_msg->priority = (msg_priority_t)body[0];
-    plain_copy(&lugh_msg->operation, &body[1], sizeof(uint32_t));
+    plain_copy(&lugh_msg->operation, &body[WIRE_OPERATION], sizeof(uint32_t));
+    plain_copy(&lugh_msg->checksum, &body[WIRE_CHECKSUM], sizeof(uint32_t));
 
-    size_t plen = nng_msg->body_len - 5u;
+    size_t plen = nng_msg->body_len - WIRE_PAYLOAD;
     if (plen >= MAX_MSG_SIZE) plen = MAX_MSG_SIZE - 1u;
-    if (plen > 0) plain_copy(lugh_msg->payload, &body[5], plen);
+    if (plen > 0) plain_copy(lugh_msg->payload, &body[WIRE_PAYLOAD], plen);
     lugh_msg->payload[plen] = '\0';
     return NNG_OK;
 }

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Tests for scripts/check_boot_log.sh: which boot logs pass and which fail.
+
+Run from the repo root:
+    python3 scripts/test_check_boot_log.py
+Exit 0 = all checks passed.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_boot_log.sh")
+
+# Stands in for the kernel image: the tally format strings of its test groups.
+KERNEL = (b"\x7fELF\x00\x01"
+          b"Frame allocator tests: %d/3 passed\n\x00"
+          b"Ten step tests: %d/10 passed\n\x00\xff")
+
+GOOD = """\
+[00000000] Raw NNG test message sent successfully!
+[00000000] Converted LughOS->NNG message sent successfully!
+[00000000] Grid alert sent successfully
+[00000001] Auditor test: record emitted (check /tmp/lugh_ipc.bin)
+[00000002] Task lifecycle test PASS: A=3 B=3 (3 iterations each)
+[00000002] Frame test 1 PASS: 3 sequential frames
+[00000002] Frame allocator tests: 3/3 passed
+[00000002] MMU protection tests: skipped (non-ARM build)
+[00000002] Fault telemetry test: 2 records emitted (pabort + dabort_write)
+[00000003] Workflow test 2 PASS: step 2 failed, step 1 undone
+[00000003] Workflow test 4 PASS: failed undo -> WF_STATUS_FAILED
+[00000003] Ten step tests: 10/10 passed
+[00000004] NNG pattern tests: PASS (28/28)
+[00000004] Update test PASS: all 5 workflow steps committed
+[00000005] User IPC: op=0x00000200 denied/failed (rv=-7)
+"""
+
+
+def without(text):
+    lines = GOOD.splitlines(keepends=True)
+    kept = [line for line in lines if text not in line]
+    assert len(kept) == len(lines) - 1, f"{text!r} must match one line of GOOD"
+    return "".join(kept)
+
+
+def changed(old, new):
+    assert GOOD.count(old) == 1, f"{old!r} must occur once in GOOD"
+    return GOOD.replace(old, new)
+
+
+# name, log text, kernel bytes, expected exit status, text the report must hold
+CASES = [
+    ("good log", GOOD, KERNEL, 0, ""),
+    ("good log with CRLF", GOOD.replace("\n", "\r\n"), KERNEL, 0, ""),
+    ("partial group", changed("3/3 passed", "2/3 passed"), KERNEL, 1,
+     "Frame allocator tests: 2/3"),
+    ("group with no pass", changed("3/3 passed", "0/3 passed"), KERNEL, 1, "0/3"),
+    ("1 of 10 is not 10 of 10", changed("10/10", "1/10"), KERNEL, 1, "1/10"),
+    ("FAIL line although the tally is full",
+     changed("Frame test 1 PASS:", "Frame test 1 FAIL:"), KERNEL, 1,
+     "Frame test 1 FAIL:"),
+    ("group that never reported", without("Frame allocator tests"), KERNEL, 1,
+     "1 of 2 test groups"),
+    ("NNG patterns failed",
+     changed("PASS (28/28)", "3 FAILED (25/28 passed)"), KERNEL, 1,
+     "NNG pattern tests: PASS"),
+    ("x86 exception", GOOD + "EXCEPTION 14 (page fault) err=0x0\n", KERNEL, 1,
+     "EXCEPTION 14"),
+    ("ARM data abort", GOOD + "DABORT: pc=0x0\n", KERNEL, 1, "DABORT:"),
+    ("ARM prefetch abort", GOOD + "PABORT: pc=0x0\n", KERNEL, 1, "PABORT:"),
+    ("ARM exception with no C handler", GOOD + "EXC:U\n", KERNEL, 1, "EXC:U"),
+    ("failed assertion", GOOD + "[00000005] ASSERTION FAILED: ptr at a.c:1\n",
+     KERNEL, 1, "ASSERTION FAILED: ptr"),
+    ("panic", GOOD + "KERNEL PANIC\n", KERNEL, 1, "PANIC"),
+    ("boot stopped early", without("Update test PASS"), KERNEL, 1,
+     "Update test PASS"),
+    ("empty log", "", KERNEL, 1, "Update test PASS"),
+    ("kernel with no test groups", GOOD, b"\x7fELF no strings", 1,
+     "no test groups"),
+] + [
+    # Groups that print no tally, so only their success line shows that they ran.
+    (f"no result: {line}", without(line), KERNEL, 1, line) for line in (
+        "Raw NNG test message sent successfully",
+        "Converted LughOS->NNG message sent successfully",
+        "Grid alert sent successfully",
+        "Auditor test: record emitted",
+        "Task lifecycle test PASS",
+        "Fault telemetry test: 2 records emitted",
+    )
+]
+
+
+def run(*args):
+    return subprocess.run([SCRIPT, *args], capture_output=True, text=True,
+                          errors="replace", check=False)
+
+
+def main():
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        log = os.path.join(tmp, "boot.log")
+        kernel = os.path.join(tmp, "lughos.bin")
+        for name, text, image, status, report in CASES:
+            with open(log, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            with open(kernel, "wb") as f:
+                f.write(image)
+            got = run(log, kernel)
+            if got.returncode != status or report not in got.stdout:
+                failures.append(f"{name}: exit {got.returncode} (expected {status}), "
+                                f"output {got.stdout!r}")
+        for name, args in (("missing log", (os.path.join(tmp, "none"), kernel)),
+                           ("missing kernel", (log, os.path.join(tmp, "none"))),
+                           ("no arguments", ())):
+            got = run(*args)
+            if got.returncode != 1:
+                failures.append(f"{name}: exit {got.returncode} (expected 1)")
+
+    if failures:
+        print("FAIL:")
+        for failure in failures:
+            print(f"  - {failure}")
+        return 1
+    print(f"PASS: all {len(CASES) + 3} boot-log checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

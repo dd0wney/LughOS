@@ -1,5 +1,24 @@
 #include "lugh.h"
 
+// NASA Power of Ten Rule 6: Data integrity via checksum
+//
+// Covers the whole message, not the text of the payload. Damage to the
+// priority or the operation shows too, and the length does not depend on a
+// '\0' that damage can remove.
+static uint32_t message_checksum(const message_t* msg) {
+    message_t copy = *msg;
+    copy.checksum = 0;
+    return calculate_checksum(&copy, sizeof(copy));
+}
+
+static void remove_message(priority_queue_t* queue, int index) {
+    // NASA Power of Ten Rule 2: Bounded loop for shifting messages
+    for (int i = index + 1; i < queue->count && i < MAX_QUEUE_SIZE; i++) {
+        queue->messages[i - 1] = queue->messages[i];
+    }
+    queue->count--;
+}
+
 void queue_init(priority_queue_t* queue) {
     // SEI CERT ARR30-C: Validate pointer before use
     if (queue == NULL) {
@@ -25,8 +44,7 @@ int queue_push(priority_queue_t* queue, message_t* msg) {
         log_message(LOG_ERROR, "Integer overflow prevented in queue_push\n");
         return -1;
     }
-    // NASA Power of Ten Rule 6: Data integrity via checksum
-    msg->checksum = calculate_checksum(msg->payload, strlen(msg->payload));
+    msg->checksum = message_checksum(msg);
     // NASA Power of Ten Rule 2: Bounded insertion loop
     int i = queue->count++;
     while (i > 0 && queue->messages[i-1].priority > msg->priority) {
@@ -36,9 +54,9 @@ int queue_push(priority_queue_t* queue, message_t* msg) {
     }
     queue->messages[i] = *msg;
     // NASA Power of Ten Rule 6: Verify checksum after insertion
-    uint32_t verify_sum = calculate_checksum(queue->messages[i].payload, strlen(queue->messages[i].payload));
-    if (verify_sum != queue->messages[i].checksum) {
-        log_message(LOG_ERROR, "Message checksum failed after insertion\n");
+    if (message_checksum(&queue->messages[i]) != queue->messages[i].checksum) {
+        log_message(LOG_ERROR, "Message checksum failed after insertion, message removed\n");
+        remove_message(queue, i);
         return -2;
     }
     return 0;
@@ -53,18 +71,18 @@ int queue_pop(priority_queue_t* queue, message_t* msg) {
     if (queue->count == 0) {
         return -1;
     }
-    *msg = queue->messages[0];
     // NASA Power of Ten Rule 6: Verify checksum during retrieval
-    uint32_t verify_sum = calculate_checksum(msg->payload, strlen(msg->payload));
-    if (verify_sum != msg->checksum) {
-        log_message(LOG_ERROR, "Message checksum failed during retrieval\n");
-        return -2;
+    const message_t* head = &queue->messages[0];
+    int result = 0;
+    if (message_checksum(head) == head->checksum) {
+        *msg = *head;
+    } else {
+        // Still removed below: a damaged head left in place would fail every
+        // later pop and block all the messages behind it.
+        log_message(LOG_ERROR, "Message checksum failed during retrieval, message discarded\n");
+        result = -2;
     }
-    // NASA Power of Ten Rule 2: Bounded loop for shifting messages
-    for (int i = 1; i < queue->count && i < MAX_QUEUE_SIZE; i++) {
-        queue->messages[i - 1] = queue->messages[i];
-    }
-    queue->count--;
-    return 0;
+    remove_message(queue, 0);
+    return result;
 }
 

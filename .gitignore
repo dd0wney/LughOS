@@ -53,4 +53,6 @@ cppcheck-report.xml
 cppcheck-report.html
 clang-tidy-*
 .superpowers/
+
+# Python
 __pycache__/

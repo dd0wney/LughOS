@@ -2,6 +2,8 @@
 
 LughOS is a secure microkernel operating system focused on critical infrastructure, emphasizing security, modularity, and reliability. It follows SEI CERT Secure Coding guidelines and NASA's Power of Ten rules.
 
+[VISION.md](VISION.md) describes where LughOS is going. [ROADMAP.md](ROADMAP.md) shows what exists today, the known defects, and the next steps.
+
 ## Features
 
 - **Security-focused design**: Implements memory protection, secure I/O, and protection against common vulnerabilities
@@ -133,4 +135,14 @@ make security-check
 
 ## Current Status
 
-The kernel successfully boots on x86, initializing hardware components, security subsystems, and entering the kernel main loop.
+The kernel boots and passes its self-tests in QEMU on x86 and ARM. [ROADMAP.md](ROADMAP.md) has the details and the known defects.
+
+## License
+
+LughOS is released under the [Apache License v2.0 with LLVM Exceptions](LICENSE)
+(SPDX: `Apache-2.0 WITH LLVM-exception`), the same licence as
+[Goo](https://github.com/goo-lang/goolang), so code can move between the two
+projects.
+
+The NNG headers in `lib/nng/` keep their own licence, MIT
+([`lib/nng/LICENSE.txt`](lib/nng/LICENSE.txt)).
