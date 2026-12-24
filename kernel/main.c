@@ -935,6 +935,135 @@ static void test_message_queue(void) {
     log_message(LOG_INFO, "Message queue tests: %d/4 passed\n", pass);
 }
 
+/* ── Message transport tests ──────────────────────────────────────
+ *
+ * What ipc_send puts into a channel must come out of ipc_recv unchanged,
+ * and a long message must stay inside its own buffer. */
+static bool same_message(const message_t *a, const message_t *b) {
+    return a->priority == b->priority && a->operation == b->operation &&
+           strcmp(a->payload, b->payload) == 0;
+}
+
+static void test_message_transport(void) {
+    message_t in;
+    message_t out;
+    int pass = 0;
+
+    log_message(LOG_INFO, "Testing message transport...\n");
+
+    /* Subtest 1: a long message does not change the message beside it. User
+     * programs choose the length, so an overflow here is an attack path. */
+    {
+        nng_msg_t *longest = NULL;
+        nng_msg_t *beside = NULL;
+        const void *body;
+        int rc;
+        int len;
+        make_queue_message(&in, PRIORITY_LOW, OP_ADD_TASK);
+        memset(in.payload, 'A', MAX_MSG_SIZE - 1u);
+        rc = nng_msg_alloc(&longest, 0);
+        rc |= nng_msg_alloc(&beside, 0);
+        rc |= nng_msg_append(beside, "beside", 7u);
+        body = nng_msg_body(beside);
+        rc |= nng_msg_append(longest, in.payload, MAX_MSG_SIZE);
+        len = nng_msg_len(beside);
+        /* Compare the pointer first: after an overflow it is not usable. */
+        if (rc == NNG_OK && len == 7 && nng_msg_body(beside) == body &&
+            strcmp((const char *)body, "beside") == 0) {
+            log_message(LOG_INFO,
+                "Transport test 1 PASS: %u bytes stayed in their buffer\n",
+                MAX_MSG_SIZE);
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Transport test 1 FAIL: rc=%d, message beside has length %d (expected 7)\n",
+                rc, len);
+        }
+        nng_msg_free(longest);
+        nng_msg_free(beside);
+    }
+
+    /* Subtest 2: a short and a longest message arrive as they were sent. */
+    {
+        int tx = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PUSH0);
+        int rx = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PULL0);
+        int setup = ipc_connect(tx, rx);
+        int ok = 0;
+        int i;
+        for (i = 0; i < 2; i++) {
+            int sent;
+            int received;
+            make_queue_message(&in, PRIORITY_MEDIUM, OP_SCHEDULE);
+            if (i == 1) memset(in.payload, 'B', MAX_MSG_SIZE - 1u);
+            memset(&out, 0x5A, sizeof(out));
+            sent = ipc_send(tx, &in);
+            received = ipc_recv(rx, &out, true);
+            if (setup == 0 && sent == 0 && received == 0 && same_message(&in, &out)) {
+                ok++;
+            } else {
+                log_message(LOG_ERROR,
+                    "Transport test 2 FAIL: message %d setup=%d send=%d recv=%d (expected 0)\n",
+                    i, setup, sent, received);
+            }
+        }
+        if (ok == 2) {
+            log_message(LOG_INFO,
+                "Transport test 2 PASS: short and longest message received intact\n");
+            pass++;
+        }
+        ipc_close_channel(tx);
+        ipc_close_channel(rx);
+    }
+
+    /* Subtest 3: a message that changes on the way is reported, and the next
+     * one still arrives. A raw socket sends the damaged one, because ipc_send
+     * has no way to do so. */
+    {
+        nng_socket_t raw;
+        nng_socket_t rx_socket;
+        nng_msg_t *damaged = NULL;
+        nng_msg_t *good = NULL;
+        int damaged_rc;
+        int good_rc;
+        int rc = nng_socket_create(&raw, NNG_PROTO_PUSH0);
+        /* The channel takes the socket slot that this frees, which is the
+         * only way to name the socket of a channel from outside ipc.c. */
+        int rx;
+        int slot;
+        rc |= nng_socket_create(&rx_socket, NNG_PROTO_PULL0);
+        slot = rx_socket.id;
+        rc |= nng_socket_close(&rx_socket);
+        rx = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PULL0);
+        rx_socket.id = slot;
+        rc |= nng_connect(&raw, &rx_socket);
+
+        make_queue_message(&in, PRIORITY_LOW, OP_SCHEDULE);
+        in.checksum = calculate_checksum(in.payload, strlen(in.payload));
+        rc |= lugh_message_to_nng(&in, &damaged);
+        rc |= lugh_message_to_nng(&in, &good);
+        if (rc == NNG_OK) {     /* the last character of the text */
+            ((uint8_t *)nng_msg_body(damaged))[nng_msg_len(damaged) - 2] ^= 1u;
+        }
+        rc |= nng_send(&raw, damaged, 0);
+        rc |= nng_send(&raw, good, 0);
+        damaged_rc = ipc_recv(rx, &out, true);
+        good_rc = ipc_recv(rx, &out, true);
+        if (rc == NNG_OK && damaged_rc == -6 && good_rc == 0 && same_message(&in, &out)) {
+            log_message(LOG_INFO,
+                "Transport test 3 PASS: damaged message reported, next one received\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Transport test 3 FAIL: setup=%d damaged=%d next=%d (expected 0, -6, 0)\n",
+                rc, damaged_rc, good_rc);
+        }
+        ipc_close_channel(rx);
+        nng_socket_close(&raw);
+    }
+
+    log_message(LOG_INFO, "Message transport tests: %d/3 passed\n", pass);
+}
+
 /* ── test_mmu_protection (Phase 3 B6) ─────────────────────────────
  *
  * The "real" B6 — trigger a deliberate access violation from user
@@ -2035,6 +2164,7 @@ void kmain(void) {
     test_task_lifecycle();
     test_frame_allocator();
     test_message_queue();
+    test_message_transport();
     test_mmu_protection();
     test_fault_telemetry();
     test_transactional_storage();
