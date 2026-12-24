@@ -34,6 +34,7 @@ int  ipc_send(int channel_id, message_t *msg);
 int  ipc_recv(int channel_id, message_t *msg, bool nonblock);
 int  ipc_connect(int src_id, int dst_id);
 int  ipc_close_channel(int channel_id);
+void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3);
 
 extern scheduler_ops_t rr_scheduler;
 
@@ -1062,6 +1063,169 @@ static void test_message_transport(void) {
     }
 
     log_message(LOG_INFO, "Message transport tests: %d/3 passed\n", pass);
+}
+
+/* ── User pointer tests ───────────────────────────────────────────
+ *
+ * A system call runs with the rights of the kernel. It must refuse every
+ * buffer that is not completely inside user memory, or a user program can
+ * read and change the kernel through it. The kernel heap starts at the first
+ * byte after user memory on x86 and ARM.
+ *
+ * It must also refuse a misaligned structure, because the ARM kernel stops
+ * with a data abort when it reads one. */
+static void test_user_pointers(void) {
+    const uintptr_t end = MM_USER_REGION_END;
+    int pass = 0;
+
+    log_message(LOG_INFO, "Testing user pointers...\n");
+
+    /* Subtest 1: the limits of user memory. */
+    {
+        static const struct {
+            uintptr_t addr;
+            size_t size;
+            size_t align;
+            bool allowed;
+        } cases[] = {
+            { 0u,                      1u, 1u, false },
+            { MM_USER_LOAD_BASE - 1u,  1u, 1u, false },
+            { MM_USER_LOAD_BASE - 1u,  2u, 1u, false },
+            { MM_USER_LOAD_BASE,       1u, 1u, true  },
+            { MM_USER_LOAD_BASE, MM_USER_REGION_END - MM_USER_LOAD_BASE,      1u, true  },
+            { MM_USER_LOAD_BASE, MM_USER_REGION_END - MM_USER_LOAD_BASE + 1u, 1u, false },
+            { MM_USER_LOAD_BASE,       SIZE_MAX, 1u, false },   /* addr + size wraps */
+            { MM_USER_REGION_END - 1u, 1u, 1u, true  },
+            { MM_USER_REGION_END - 1u, 2u, 1u, false },
+            { MM_USER_REGION_END,      1u, 1u, false },
+            { MM_HEAP_START,           1u, 1u, false },
+            { UINTPTR_MAX,             1u, 1u, false },
+            { MM_USER_LOAD_BASE + 1u,  8u, 4u, false },
+            { MM_USER_LOAD_BASE + 4u,  8u, 8u, false },
+            { MM_USER_LOAD_BASE + 4u,  8u, 4u, true  },
+        };
+        const uint32_t count = sizeof(cases) / sizeof(cases[0]);
+        uint32_t ok = 0u;
+        uint32_t i;
+        for (i = 0u; i < count; i++) {
+            if (mm_is_user_range(cases[i].addr, cases[i].size, cases[i].align) ==
+                cases[i].allowed) {
+                ok++;
+            } else {
+                log_message(LOG_ERROR,
+                    "User pointer test 1 FAIL: case %u, address 0x%x, expected %d\n",
+                    i, (unsigned int)cases[i].addr, (int)cases[i].allowed);
+            }
+        }
+        if (ok == count) {
+            log_message(LOG_INFO, "User pointer test 1 PASS: %u limits\n", count);
+            pass++;
+        }
+    }
+
+    /* Subtest 2: SYS_IPC_SEND writes the operation into the message, so a
+     * message that it must refuse keeps its old one. */
+    {
+        const uint32_t before = 7u;
+        const int saved_channel = user_bootstrap_channel;
+        message_t *in_heap = alloc_memory(sizeof(message_t));
+        message_t *last = (message_t *)(end - sizeof(message_t));
+        /* Only the first 8 bytes of this one are user memory. */
+        const uintptr_t crossing = end - 8u;
+        uint32_t *crossing_operation = (uint32_t *)(crossing + 4u);
+        uint8_t *misaligned = (uint8_t *)(MM_USER_LOAD_BASE + 1u);
+        const uint32_t operation_byte = 4u;
+
+        user_bootstrap_channel = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PUB0);
+        if (in_heap == NULL || user_bootstrap_channel < 0) {
+            log_message(LOG_ERROR, "User pointer test 2 FAIL: setup\n");
+        } else {
+            uint32_t accepted;
+            make_queue_message(in_heap, PRIORITY_LOW, before);
+            make_queue_message(last, PRIORITY_LOW, before);
+            syscall_handler(SYS_IPC_SEND, OP_ADD_TASK, (uint32_t)(uintptr_t)last, 0u);
+            accepted = last->operation;
+            *crossing_operation = before;
+            syscall_handler(SYS_IPC_SEND, OP_ADD_TASK, (uint32_t)crossing, 0u);
+            syscall_handler(SYS_IPC_SEND, OP_ADD_TASK, (uint32_t)(uintptr_t)in_heap, 0u);
+            memcpy(misaligned, last, sizeof(message_t));
+            misaligned[operation_byte] = (uint8_t)before;
+            syscall_handler(SYS_IPC_SEND, OP_ADD_TASK, (uint32_t)(uintptr_t)misaligned, 0u);
+            if (accepted == OP_ADD_TASK && *crossing_operation == before &&
+                in_heap->operation == before && misaligned[operation_byte] == before) {
+                log_message(LOG_INFO,
+                    "User pointer test 2 PASS: SYS_IPC_SEND refused bad addresses\n");
+                pass++;
+            } else {
+                log_message(LOG_ERROR,
+                    "User pointer test 2 FAIL: last=0x%x crossing=0x%x heap=0x%x misaligned=0x%x (expected 0x%x, then 0x%x)\n",
+                    accepted, *crossing_operation, in_heap->operation,
+                    misaligned[operation_byte], OP_ADD_TASK, before);
+            }
+        }
+        ipc_close_channel(user_bootstrap_channel);
+        user_bootstrap_channel = saved_channel;
+        free_memory(in_heap);
+    }
+
+    /* Subtest 3: SYS_CREATE_TASK, judged by the number of tasks. */
+    {
+        task_t *in_heap = alloc_memory(sizeof(task_t));
+        task_t *last = (task_t *)(end - sizeof(task_t));
+        uint8_t *misaligned = (uint8_t *)(MM_USER_LOAD_BASE + 1u);
+        const int before = task_table_count();
+        if (in_heap == NULL) {
+            log_message(LOG_ERROR, "User pointer test 3 FAIL: setup\n");
+        } else {
+            int refused;
+            int accepted;
+            memset(in_heap, 0, sizeof(*in_heap));
+            in_heap->priority = 5;
+            in_heap->cap_mask = CAP_IPC_SEND;
+            *last = *in_heap;
+            memcpy(misaligned, in_heap, sizeof(*in_heap));
+            syscall_handler(SYS_CREATE_TASK, (uint32_t)(uintptr_t)in_heap, 0u, 0u);
+            syscall_handler(SYS_CREATE_TASK, (uint32_t)(end - 8u), 0u, 0u);
+            syscall_handler(SYS_CREATE_TASK, (uint32_t)(uintptr_t)misaligned, 0u, 0u);
+            refused = task_table_count();
+            syscall_handler(SYS_CREATE_TASK, (uint32_t)(uintptr_t)last, 0u, 0u);
+            accepted = task_table_count();
+            if (refused == before && accepted == before + 1) {
+                log_message(LOG_INFO,
+                    "User pointer test 3 PASS: SYS_CREATE_TASK refused bad addresses\n");
+                pass++;
+            } else {
+                log_message(LOG_ERROR,
+                    "User pointer test 3 FAIL: %d tasks, then %d, then %d (expected %d, %d, %d)\n",
+                    before, refused, accepted, before, before, before + 1);
+            }
+            /* No task from this test may ever run: none has a program. */
+            for (; accepted > before; accepted--) {
+                task_table()[accepted - 1].state = TASK_TERMINATED;
+            }
+        }
+        free_memory(in_heap);
+    }
+
+    /* SYS_WRITE only prints, so the boot log is the result, and there is no
+     * subtest to count: scripts/check_boot_log.sh rejects this text. */
+    {
+        static const char leak[] =
+            "User pointer test FAIL: SYS_WRITE printed kernel memory\n";
+        char *in_heap = alloc_memory(sizeof(leak));
+        if (in_heap == NULL) {
+            log_message(LOG_ERROR, "User pointer test FAIL: setup of SYS_WRITE\n");
+        } else {
+            const uintptr_t crossing = end - (sizeof(leak) - 1u);
+            memcpy(in_heap, leak, sizeof(leak));
+            memcpy((void *)crossing, leak, sizeof(leak) - 1u);
+            syscall_handler(SYS_WRITE, (uint32_t)(uintptr_t)in_heap, sizeof(leak) - 1u, 0u);
+            syscall_handler(SYS_WRITE, (uint32_t)crossing, sizeof(leak), 0u);
+        }
+        free_memory(in_heap);
+    }
+
+    log_message(LOG_INFO, "User pointer tests: %d/3 passed\n", pass);
 }
 
 /* ── test_mmu_protection (Phase 3 B6) ─────────────────────────────
@@ -2165,6 +2329,7 @@ void kmain(void) {
     test_frame_allocator();
     test_message_queue();
     test_message_transport();
+    test_user_pointers();
     test_mmu_protection();
     test_fault_telemetry();
     test_transactional_storage();
