@@ -364,9 +364,11 @@ test: host-test $(ALL_TARGETS)
 	@./scripts/run_tests.sh
 ifeq ($(X86_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh x86
+	@python3 scripts/test_witness.py x86
 endif
 ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh arm
+	@python3 scripts/test_witness.py arm
 endif
 ifeq ($(RISCV_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh riscv || [ $$? -eq 2 ]  # 2 = not exercised
