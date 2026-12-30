@@ -200,6 +200,63 @@ void test_energy_grid_alert(void) {
     }
 }
 
+static bool update_completes(const char *path, const uint8_t *image, size_t size,
+                             const sha256_digest_t *digest) {
+    struct update_state update;
+    if (init_update_transaction(&update, UPDATE_TYPE_SERVICE, path, image, size, digest) != 0) {
+        return false;
+    }
+    int result = execute_update(&update);
+    bool completes = result == 0 && update.status == UPDATE_STATUS_COMPLETE;
+    cleanup_update_transaction(&update);
+    return completes;
+}
+
+/* A refused update must fail at the digest, and not only at some other step. */
+static bool digest_refuses_update(const char *path, const uint8_t *image, size_t size,
+                                  const sha256_digest_t *digest) {
+    return !verify_signature(image, size, digest) &&
+           !update_completes(path, image, size, digest);
+}
+
+/* Changes one bit of the image or of the digest at a time. The image keeps its
+ * first four bytes, because the sandbox step checks those. */
+static void test_changed_updates(const char *path, uint8_t *image, size_t size,
+                                 const sha256_digest_t *digest) {
+    const size_t positions[] = { 4u, size / 2u, size - 1u };
+    int pass = 0;
+    for (size_t i = 0; i < sizeof(positions) / sizeof(positions[0]); i++) {
+        image[positions[i]] ^= 1u;
+        if (digest_refuses_update(path, image, size, digest)) {
+            pass++;
+        } else {
+            log_message(LOG_ERROR, "Changed update FAIL: byte %u of the image changed\n",
+                        (unsigned int)positions[i]);
+        }
+        image[positions[i]] ^= 1u;
+    }
+
+    const size_t digest_positions[] = { 0u, sizeof(digest->bytes) / 2u, sizeof(digest->bytes) - 1u };
+    for (size_t i = 0; i < sizeof(digest_positions) / sizeof(digest_positions[0]); i++) {
+        sha256_digest_t changed = *digest;
+        changed.bytes[digest_positions[i]] ^= 1u;
+        if (digest_refuses_update(path, image, size, &changed)) {
+            pass++;
+        } else {
+            log_message(LOG_ERROR, "Changed update FAIL: byte %u of the digest changed\n",
+                        (unsigned int)digest_positions[i]);
+        }
+    }
+
+    /* The tests above prove nothing if the unchanged update fails too. */
+    if (update_completes(path, image, size, digest)) {
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Changed update FAIL: unchanged update refused\n");
+    }
+    log_message(LOG_INFO, "Changed update tests: %d/7 passed\n", pass);
+}
+
 /**
  * Test the update system with a simulated update transaction
  * 
@@ -228,9 +285,12 @@ void test_update_system(void) {
         test_binary[i] = (uint8_t)(i & 0xFF);
     }
     
-    // Calculate hash for later verification
-    uint32_t hash = compute_sha256(test_binary, test_size);
-    
+    sha256_digest_t digest;
+    if (!sha256(test_binary, test_size, &digest)) {
+        log_message(LOG_ERROR, "Update test setup FAIL: sha256\n");
+        return;
+    }
+
     // Create update state
     struct update_state update;
 
@@ -251,7 +311,7 @@ void test_update_system(void) {
     }
 
     if (init_update_transaction(&update, UPDATE_TYPE_SERVICE, test_path,
-                              test_binary, test_size, hash) == 0) {
+                              test_binary, test_size, &digest) == 0) {
 
         // Execute the update
         int result = execute_update(&update);
@@ -273,6 +333,8 @@ void test_update_system(void) {
     } else {
         log_message(LOG_ERROR, "Failed to initialize update transaction\n");
     }
+
+    test_changed_updates(test_path, test_binary, test_size, &digest);
 }
 
 void test_auditor(void) {
@@ -1181,6 +1243,65 @@ static void test_domain_matrix(void) {
     }
 
     log_message(LOG_INFO, "Domain matrix tests: %d/2 passed\n", pass);
+}
+
+/* ── test_sha256 ───────────────────────────────────────────────────
+ * Pins kernel/sha256.goo on each architecture: two published values of FIPS
+ * 180-4, and one of Python's hashlib with every byte value. The host test has
+ * the rest: tests/host/test_sha256.c. */
+static void test_sha256(void) {
+    static const char one_block[] = "abc";
+    static const char two_blocks[] = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    static const sha256_digest_t one_block_digest = { {
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    } };
+    static const sha256_digest_t two_blocks_digest = { {
+        0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93, 0x0c, 0x3e, 0x60, 0x39,
+        0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67, 0xf6, 0xec, 0xed, 0xd4, 0x19, 0xdb, 0x06, 0xc1,
+    } };
+    static const sha256_digest_t every_byte_digest = { {
+        0x40, 0xaf, 0xf2, 0xe9, 0xd2, 0xd8, 0x92, 0x2e, 0x47, 0xaf, 0xd4, 0x64, 0x8e, 0x69, 0x67, 0x49,
+        0x71, 0x58, 0x78, 0x5f, 0xbd, 0x1d, 0xa8, 0x70, 0xe7, 0x11, 0x02, 0x66, 0xbf, 0x94, 0x48, 0x80,
+    } };
+    uint8_t every_byte[256];
+    int pass = 0;
+    sha256_digest_t digest = { { 0u } };
+
+    if (sha256(one_block, sizeof(one_block) - 1u, &digest) &&
+        sha256_equal(&digest, &one_block_digest)) {
+        log_message(LOG_INFO, "SHA-256 test 1 PASS: one block\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "SHA-256 test 1 FAIL: digest starts with 0x%x\n", digest.bytes[0]);
+    }
+
+    if (sha256(two_blocks, sizeof(two_blocks) - 1u, &digest) &&
+        sha256_equal(&digest, &two_blocks_digest)) {
+        log_message(LOG_INFO, "SHA-256 test 2 PASS: two blocks\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "SHA-256 test 2 FAIL: digest starts with 0x%x\n", digest.bytes[0]);
+    }
+
+    for (size_t i = 0; i < sizeof(every_byte); i++) every_byte[i] = (uint8_t)i;
+    if (sha256(every_byte, sizeof(every_byte), &digest) &&
+        sha256_equal(&digest, &every_byte_digest)) {
+        log_message(LOG_INFO, "SHA-256 test 3 PASS: every byte value\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "SHA-256 test 3 FAIL: digest starts with 0x%x\n", digest.bytes[0]);
+    }
+
+    digest = two_blocks_digest;
+    digest.bytes[sizeof(digest.bytes) - 1u] ^= 1u;
+    if (!sha256_equal(&digest, &two_blocks_digest)) {
+        log_message(LOG_INFO, "SHA-256 test 4 PASS: one changed bit is not equal\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "SHA-256 test 4 FAIL: one changed bit is equal\n");
+    }
+    log_message(LOG_INFO, "SHA-256 tests: %d/4 passed\n", pass);
 }
 
 /* Call this after domain_edges_seal. */
@@ -2187,11 +2308,12 @@ static void test_storage_backend(void) {
         storage_set_backend(&fake_storage_ops);
 
         struct update_state st;
+        sha256_digest_t digest;
         int rv = -1;
-        if (init_update_transaction(&st, UPDATE_TYPE_SERVICE,
+        if (sha256(img, sizeof(img), &digest) &&
+            init_update_transaction(&st, UPDATE_TYPE_SERVICE,
                                     "/services/seam_test.bin",
-                                    img, sizeof(img),
-                                    compute_sha256(img, sizeof(img))) == 0) {
+                                    img, sizeof(img), &digest) == 0) {
             rv = execute_update(&st);
             cleanup_update_transaction(&st);
         }
@@ -2634,6 +2756,7 @@ void kmain(void) {
     test_message_queue();
     test_ring_buffer();
     test_domain_matrix();
+    test_sha256();
     test_message_transport();
     test_user_pointers();
     test_mmu_protection();

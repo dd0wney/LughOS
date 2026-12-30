@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "crypto.h"
 
 /* Update types */
 typedef enum {
@@ -44,7 +45,7 @@ struct update_tx {
     char *checkpoint;   /* Backup path */
     uint8_t *image;     /* Update binary */
     size_t size;
-    uint32_t hash;      /* SHA-256; SEI CERT MSC41-C */
+    sha256_digest_t hash;   /* expected digest of the image */
 };
 
 /* Extended update transaction structure */
@@ -66,12 +67,12 @@ struct update_state {
  * @param path Target path for the update
  * @param image Binary image to apply
  * @param size Size of the binary image
- * @param hash Expected hash for verification
+ * @param hash Expected digest of the image; the function copies it
  * @return 0 on success, -1 on failure
  */
 int init_update_transaction(struct update_state *state, update_type_t type, 
                           const char *path, const uint8_t *image, size_t size, 
-                          uint32_t hash);
+                          const sha256_digest_t *hash);
 
 /**
  * Execute a complete update transaction with proper error handling.
