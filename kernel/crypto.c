@@ -175,42 +175,6 @@ bool sha256(const void *data, size_t size, sha256_digest_t *digest) {
     return true;
 }
 
-/**
- * Compute a SHA-256 hash of the provided data
- * 
- * @param data Pointer to data to hash
- * @param len Length of data in bytes
- * @return 32-bit hash value
- * 
- * Note: This is a simplified implementation for demonstration purposes.
- * A real implementation would use a proper SHA-256 algorithm.
- * 
- * Complies with:
- * - SEI CERT MSC41-C: Never hard code sensitive information
- * - SEI CERT INT30-C: Ensure operations do not exceed size
- */
-uint32_t compute_sha256(const uint8_t *data, size_t len) {
-    if (data == NULL || len == 0) {
-        return 0;
-    }
-    
-    // Security validation
-    if (!security_validate_memory_access((void*)data, len, false)) {
-        log_message(LOG_ERROR, "Security violation in compute_sha256\n");
-        return 0;
-    }
-    
-    // Simple FNV-1a hash algorithm (not cryptographically secure)
-    // This is just a placeholder for a real SHA-256 implementation
-    uint32_t hash = 2166136261;  // FNV offset basis
-    for (size_t i = 0; i < len; i++) {
-        hash ^= data[i];
-        hash *= 16777619;  // FNV prime
-    }
-    
-    return hash;
-}
-
 // Simple XOR-based encryption (NOT SECURE - EXAMPLE ONLY)
 bool crypto_encrypt(const void* data, size_t data_len, void* output, size_t output_len, size_t* actual_len) {
     if (!data || !output || output_len < data_len + 16) {

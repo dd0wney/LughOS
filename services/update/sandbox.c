@@ -222,8 +222,7 @@ static int undo_remove_checkpoint(void *ctx) {
 static int step_verify(void *ctx) {
     struct update_state *st = (struct update_state *)ctx;
     st->status = UPDATE_STATUS_VERIFY;
-    if (!verify_signature(st->tx.image, st->tx.size, st->tx.hash)) {
-        log_message(LOG_ERROR, "Invalid signature"); /* SEI CERT MSC41-C */
+    if (!verify_signature(st->tx.image, st->tx.size, &st->tx.hash)) {
         return -1;
     }
     return 0;

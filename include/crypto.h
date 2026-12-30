@@ -65,8 +65,6 @@ bool crypto_encrypt(const void* data, size_t data_len, void* output, size_t outp
  */
 bool crypto_decrypt(const void* data, size_t data_len, void* output, size_t output_len, size_t* actual_len);
 
-uint32_t compute_sha256(const uint8_t *data, size_t len);
-
 /* ── SHA-256 (FIPS 180-4) ──────────────────────────────────────────
  *
  * Equal digests mean equal data. A digest does not say who made the data:

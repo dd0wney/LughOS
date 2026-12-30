@@ -31,15 +31,16 @@
  * @param path Target path for the update
  * @param image Binary image to apply
  * @param size Size of the binary image
- * @param hash Expected hash for verification
+ * @param hash Expected digest of the image; the function copies it
  * @return 0 on success, -1 on failure
  */
 int init_update_transaction(struct update_state *state, update_type_t type, 
                           const char *path, const uint8_t *image, size_t size, 
-                          uint32_t hash) {
+                          const sha256_digest_t *hash) {
     assert(state != NULL); /* JPL Rule 16 */
     assert(path != NULL);
     assert(image != NULL);
+    assert(hash != NULL);
 
     state->type = type;
     state->status = UPDATE_STATUS_INIT;
@@ -50,7 +51,7 @@ int init_update_transaction(struct update_state *state, update_type_t type,
     state->tx.path = (char *)path;
     state->tx.image = (uint8_t *)image;
     state->tx.size = size;
-    state->tx.hash = hash;
+    state->tx.hash = *hash;
 
     // Create checkpoint path using a static buffer
     static char checkpoint[256];

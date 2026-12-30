@@ -200,6 +200,63 @@ void test_energy_grid_alert(void) {
     }
 }
 
+static bool update_completes(const char *path, const uint8_t *image, size_t size,
+                             const sha256_digest_t *digest) {
+    struct update_state update;
+    if (init_update_transaction(&update, UPDATE_TYPE_SERVICE, path, image, size, digest) != 0) {
+        return false;
+    }
+    int result = execute_update(&update);
+    bool completes = result == 0 && update.status == UPDATE_STATUS_COMPLETE;
+    cleanup_update_transaction(&update);
+    return completes;
+}
+
+/* A refused update must fail at the digest, and not only at some other step. */
+static bool digest_refuses_update(const char *path, const uint8_t *image, size_t size,
+                                  const sha256_digest_t *digest) {
+    return !verify_signature(image, size, digest) &&
+           !update_completes(path, image, size, digest);
+}
+
+/* Changes one bit of the image or of the digest at a time. The image keeps its
+ * first four bytes, because the sandbox step checks those. */
+static void test_changed_updates(const char *path, uint8_t *image, size_t size,
+                                 const sha256_digest_t *digest) {
+    const size_t positions[] = { 4u, size / 2u, size - 1u };
+    int pass = 0;
+    for (size_t i = 0; i < sizeof(positions) / sizeof(positions[0]); i++) {
+        image[positions[i]] ^= 1u;
+        if (digest_refuses_update(path, image, size, digest)) {
+            pass++;
+        } else {
+            log_message(LOG_ERROR, "Changed update FAIL: byte %u of the image changed\n",
+                        (unsigned int)positions[i]);
+        }
+        image[positions[i]] ^= 1u;
+    }
+
+    const size_t digest_positions[] = { 0u, sizeof(digest->bytes) / 2u, sizeof(digest->bytes) - 1u };
+    for (size_t i = 0; i < sizeof(digest_positions) / sizeof(digest_positions[0]); i++) {
+        sha256_digest_t changed = *digest;
+        changed.bytes[digest_positions[i]] ^= 1u;
+        if (digest_refuses_update(path, image, size, &changed)) {
+            pass++;
+        } else {
+            log_message(LOG_ERROR, "Changed update FAIL: byte %u of the digest changed\n",
+                        (unsigned int)digest_positions[i]);
+        }
+    }
+
+    /* The tests above prove nothing if the unchanged update fails too. */
+    if (update_completes(path, image, size, digest)) {
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Changed update FAIL: unchanged update refused\n");
+    }
+    log_message(LOG_INFO, "Changed update tests: %d/7 passed\n", pass);
+}
+
 /**
  * Test the update system with a simulated update transaction
  * 
@@ -228,9 +285,12 @@ void test_update_system(void) {
         test_binary[i] = (uint8_t)(i & 0xFF);
     }
     
-    // Calculate hash for later verification
-    uint32_t hash = compute_sha256(test_binary, test_size);
-    
+    sha256_digest_t digest;
+    if (!sha256(test_binary, test_size, &digest)) {
+        log_message(LOG_ERROR, "Update test setup FAIL: sha256\n");
+        return;
+    }
+
     // Create update state
     struct update_state update;
 
@@ -251,7 +311,7 @@ void test_update_system(void) {
     }
 
     if (init_update_transaction(&update, UPDATE_TYPE_SERVICE, test_path,
-                              test_binary, test_size, hash) == 0) {
+                              test_binary, test_size, &digest) == 0) {
 
         // Execute the update
         int result = execute_update(&update);
@@ -273,6 +333,8 @@ void test_update_system(void) {
     } else {
         log_message(LOG_ERROR, "Failed to initialize update transaction\n");
     }
+
+    test_changed_updates(test_path, test_binary, test_size, &digest);
 }
 
 void test_auditor(void) {
@@ -2246,11 +2308,12 @@ static void test_storage_backend(void) {
         storage_set_backend(&fake_storage_ops);
 
         struct update_state st;
+        sha256_digest_t digest;
         int rv = -1;
-        if (init_update_transaction(&st, UPDATE_TYPE_SERVICE,
+        if (sha256(img, sizeof(img), &digest) &&
+            init_update_transaction(&st, UPDATE_TYPE_SERVICE,
                                     "/services/seam_test.bin",
-                                    img, sizeof(img),
-                                    compute_sha256(img, sizeof(img))) == 0) {
+                                    img, sizeof(img), &digest) == 0) {
             rv = execute_update(&st);
             cleanup_update_transaction(&st);
         }
