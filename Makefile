@@ -67,7 +67,10 @@ ARM_CFLAGS = $(COMMON_CFLAGS) $(ARM_ARCH_FLAGS) -mcpu=arm926ej-s -marm -mfloat-a
 # Disable conversion warnings for RISC-V due to pointer size differences
 # lp64: a Goo object passes nothing in floating-point registers, and the linker
 # refuses to mix it with the default ABI of the compiler (lp64d).
-RISCV_CFLAGS = $(COMMON_CFLAGS) $(RISCV_ARCH_FLAGS) -Wno-conversion -mabi=lp64
+# -march: the same instructions as the Goo target. Without it the compiler of
+# Ubuntu 26.04 uses the RVA23 profile, and QEMU's default CPU stops at the first
+# instruction that it does not have.
+RISCV_CFLAGS = $(COMMON_CFLAGS) $(RISCV_ARCH_FLAGS) -Wno-conversion -march=rv64imac_zicsr_zifencei -mabi=lp64
 # commented out for the time being -fstack-protector-strong
 # Comment out for now as it's incompatible with our cross-compiler
 # LIBS = lib/nng/lib/libnng.a
