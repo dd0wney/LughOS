@@ -54,6 +54,9 @@
  *                The ring starts empty after this record.
  *   HEARTBEAT:   all fields zero
  *   DENY:        priority=attempted, src_domain, protocol, channel_id,
+ *                (src_domain is that of the channel, but of the task for
+ *                DENY_LIMIT, which has one record for each receiver that lost
+ *                the message because it had no free place)
  *                operation=attempted OP_*, checksum=[reason:8][dst_domain:8][dst_channel:8][rsvd:8],
  *                payload_hash[0..3]=granted_caps, [4..7]=required_caps,
  *                [8..11]=dst_channel_id (0xFFFFFFFF if none),
@@ -179,7 +182,7 @@ typedef struct {
     uint8_t  src_channel;
     uint8_t  dst_channel;     /* 0xFF if no destination channel */
     uint8_t  protocol;
-    uint8_t  reason;          /* DENY_CAP_SEND/RECV/PRIV/DOMAIN */
+    uint8_t  reason;          /* DENY_* in capabilities.h */
     uint8_t  priority;
     uint8_t  _pad;
     uint32_t operation;

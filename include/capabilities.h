@@ -21,6 +21,8 @@
 #define DENY_DOMAIN         4u  /* ipc_connect: cross-domain, no CAP_CROSS_DOMAIN */
 #define DENY_CAP_ESCALATION 5u  /* ipc_create_channel: caps exceed task    */
 #define DENY_DOMAIN_CREATE  6u  /* ipc_create_channel: cross-domain, no CAP_CROSS_DOMAIN */
+#define DENY_LIMIT          7u  /* ipc_send: no free place from the domain of
+                                 * the task to that of the receiver       */
 
 /* Return which CAP_* bits are required to send a given operation code.
  * Privileged ops (UPDATE / WRITE / DELETE) require CAP_PRIVILEGED_OP

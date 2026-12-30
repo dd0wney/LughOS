@@ -113,7 +113,10 @@ static void emit_deny(int src_id, int dst_id,
     if (!auditor_enabled)
         return;
     auditor_deny_info_t d;
-    d.src_domain    = (uint8_t)(channels[src_id].domain & 0xFFu);
+    /* The task pays for the place of a message, so a limit names its domain. */
+    d.src_domain    = (reason == DENY_LIMIT && current_task != NULL)
+                         ? (uint8_t)(current_task->domain & 0xFFu)
+                         : (uint8_t)(channels[src_id].domain & 0xFFu);
     d.dst_domain    = (dst_id >= 0 && dst_id < MAX_IPC_CHANNELS)
                          ? (uint8_t)(channels[dst_id].domain & 0xFFu)
                          : 0xFFu;
@@ -205,7 +208,7 @@ int ipc_create_channel(uint32_t security_level, uint32_t domain,
         log_message(LOG_ERROR, "Failed to create IPC channel: no free slots\n");
         return -1;
     }
-    int rv = nng_socket_create(&channels[channel_id].socket, protocol);
+    int rv = nng_socket_create(&channels[channel_id].socket, protocol, domain);
     if (rv != NNG_OK) {
         log_message(LOG_ERROR, "Failed to create NNG socket: %d\n", rv);
         return -2;
@@ -300,6 +303,23 @@ int ipc_connect(int src_id, int dst_id) {
     return 0;
 }
 
+/* Report each receiver that had no free place for a message. */
+static void report_full(int src_id, const message_t *msg, uint32_t full) {
+    for (int i = 0; full != 0u && i < MAX_IPC_CHANNELS; i++) {
+        if (!channels[i].in_use || !(full & (1u << channels[i].socket.id)))
+            continue;
+        log_message(LOG_WARNING,
+            "ipc_send: no free place ch%d (task_dom=%u) -> ch%d (dom=%u) prio=%u\n",
+            src_id, current_task->domain, i, channels[i].domain, msg->priority);
+        emit_deny(src_id, i, msg->operation, DENY_LIMIT, (uint8_t)msg->priority);
+    }
+}
+
+/* Returns 0 if at least one receiver has the message. PUB and BUS also return 0
+ * if nobody listens. Returns -8 if there are receivers and none has a free place:
+ * send the message again when one of them has read. A repetition does not help
+ * against the other errors. A priority that does not exist becomes
+ * PRIORITY_LOW. */
 int ipc_send(int channel_id, message_t *msg) {
     if (msg == NULL) {
         log_message(LOG_ERROR, "NULL message pointer in ipc_send\n");
@@ -324,6 +344,7 @@ int ipc_send(int channel_id, message_t *msg) {
         return -7;
     }
 
+    if (msg->priority > PRIORITY_LOW) msg->priority = PRIORITY_LOW;
     msg->payload[MAX_MSG_SIZE - 1] = '\0';
     msg->checksum = calculate_checksum(msg->payload, strlen(msg->payload));
 
@@ -334,7 +355,16 @@ int ipc_send(int channel_id, message_t *msg) {
         return -3;
     }
 
-    /* Stamp channel context into _padding1 so the auditor record carries
+    uint32_t full = 0u;
+    rv = nng_send(&channels[channel_id].socket, nng_msg, &full);
+    report_full(channel_id, msg, full);
+    if (rv != NNG_OK) {
+        log_message(LOG_ERROR, "Failed to send message: %d\n", rv);
+        return rv == NNG_ENOMEM ? -8 : -4;
+    }
+
+    /* Only now, because a refused message is not a sent one.
+     * Stamp channel context into _padding1 so the auditor record carries
      * source identity (who/where/how) without resizing message_t. */
     if (auditor_enabled) {
         msg->_padding1 = ((uint32_t)(channel_id & 0xFF))
@@ -343,11 +373,6 @@ int ipc_send(int channel_id, message_t *msg) {
         ring_push(&ipc_ring, msg);
     }
 
-    rv = nng_send(&channels[channel_id].socket, nng_msg, 0);
-    if (rv != NNG_OK) {
-        log_message(LOG_ERROR, "Failed to send message: %d\n", rv);
-        return -4;
-    }
     log_message(LOG_DEBUG, "Sent message on channel %d\n", channel_id);
     return 0;
 }

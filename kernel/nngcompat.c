@@ -1,16 +1,15 @@
 #include "nngcompat.h"
+#include "domain_graph.h"
 #include "hardware.h"
 #include "interrupt.h"
 
-extern void *alloc_memory(size_t size);
-extern void  free_memory(void *ptr);
-
 /* ── Sizing ───────────────────────────────────────────────────── */
-#define MAX_MESSAGES          64   /* nng_msg pool slots                  */
 #define MAX_SOCKETS           16   /* socket pool                         */
 #define MAX_PIPES             64   /* logical connections                  */
-#define MAX_QUEUED_MSGS       16   /* per-socket incoming queue depth     */
-#define MSG_BUFFER_SIZE      256   /* max nng_msg body bytes              */
+#define PLACES_PER_PAIR        8   /* messages from one domain to another  */
+#define PLACES_NOT_HIGH        6   /* those that are not PRIORITY_HIGH     */
+#define MAX_DRAFTS             4   /* messages that senders build          */
+#define MSG_BUFFER_SIZE      144   /* max nng_msg body bytes              */
 #define MAX_SUBS               8   /* topic subscriptions per SUB socket  */
 #define MAX_TOPIC_LEN         32   /* max topic prefix bytes              */
 #define SURVEYOR_TIMEOUT_TICKS 100u /* survey window: 1 s at 100 Hz      */
@@ -57,16 +56,6 @@ static bool plain_eq(const void *a, const void *b, size_t n) {
     return true;
 }
 
-/* ── Message pool ─────────────────────────────────────────────── */
-
-typedef struct {
-    nng_msg_t *msg;
-    void      *buffer;
-    bool       in_use;
-} msg_slot_t;
-
-static msg_slot_t msg_slots[MAX_MESSAGES];
-
 /* ── Socket references ────────────────────────────────────────── */
 
 /* Names one socket for as long as someone can answer it. The id is not enough:
@@ -79,15 +68,53 @@ typedef struct {
 
 static const socket_ref_t NO_SOCKET = { -1, 0u };
 
-/* ── Per-socket incoming queue ────────────────────────────────── */
+/* ── Places for messages ──────────────────────────────────────────
+ *
+ * Each pair (domain of the sending task, domain of the receiving socket) has
+ * its own places. No other pair can use them, so neither a flood of messages
+ * nor a receiver that never reads can stop the messages of other domains.
+ *
+ * The places are also the queue of each socket: a message waits for the socket
+ * in its field `to`. The domain of the sender is that of the task, because a
+ * task can open a channel in a different domain. */
 
 typedef struct {
-    nng_msg_t   *messages[MAX_QUEUED_MSGS];
-    socket_ref_t senders[MAX_QUEUED_MSGS];
-    int head, tail, count;
-} incoming_queue_t;
+    nng_msg_t    msg;
+    uint8_t      body[MSG_BUFFER_SIZE];
+    bool         in_use;
+    int          to;           /* socket id, or -1 if no socket waits for it */
+    socket_ref_t from;
+    uint32_t     order;        /* smaller = sent earlier */
+} place_t;
 
-static incoming_queue_t recv_queues[MAX_SOCKETS];
+/* All pairs, and then the drafts: messages that a sender still builds. Nothing
+ * else runs while a task builds and sends a message, so all share the drafts. */
+#define FIRST_DRAFT ((int)MAX_DOMAINS * (int)MAX_DOMAINS * PLACES_PER_PAIR)
+#define MAX_PLACES  (FIRST_DRAFT + MAX_DRAFTS)
+
+static place_t  places[MAX_PLACES];
+static uint32_t next_order;
+
+/* The first place of a pair. Both domains must exist. */
+static place_t *pair_of(uint32_t from_domain, uint32_t to_domain) {
+    return &places[(from_domain * MAX_DOMAINS + to_domain) * PLACES_PER_PAIR];
+}
+
+/* Take a place, with an empty message in it. */
+static void take(place_t *place) {
+    place->in_use       = true;
+    place->to           = -1;
+    place->msg.body     = place->body;
+    place->msg.body_len = 0;
+    place->msg.priority = PRIORITY_LOW;
+    place->msg.checksum = 0;
+}
+
+static void release(place_t *place) {
+    /* SEI CERT MEM03-C: the next message must not hold data of this one. */
+    for (int i = 0; i < MSG_BUFFER_SIZE; i++) place->body[i] = 0;
+    place->in_use = false;
+}
 
 /* ── Per-socket protocol state ────────────────────────────────── */
 
@@ -131,32 +158,83 @@ static bool socket_ref_valid(socket_ref_t ref) {
     return socket_valid(ref.id) && times_opened[ref.id] == ref.opened;
 }
 
-/* Enqueue an already-allocated msg into a socket's incoming queue. */
-static int enqueue_incoming(int from_id, int sock_id, nng_msg_t *msg) {
-    incoming_queue_t *q = &recv_queues[sock_id];
-    if (q->count >= MAX_QUEUED_MSGS)
+/* A free place for a message of the current task to a socket, or NULL. */
+static place_t *find_place(int to_id, uint32_t priority) {
+    if (current_task == NULL || current_task->domain >= MAX_DOMAINS) return NULL;
+    place_t *pair = pair_of(current_task->domain, socket_pool[to_id].domain);
+    place_t *free = NULL;
+    int not_high = 0;
+    for (int i = 0; i < PLACES_PER_PAIR; i++) {
+        if (!pair[i].in_use) free = &pair[i];
+        else if (pair[i].msg.priority != PRIORITY_HIGH) not_high++;
+    }
+    if (priority != PRIORITY_HIGH && not_high >= PLACES_NOT_HIGH) return NULL;
+    return free;
+}
+
+/* Put a copy of msg into a place for the socket to_id. If none is free, set the
+ * bit of that socket in *full. */
+static int deliver_copy(int from_id, int to_id, const nng_msg_t *msg, uint32_t *full) {
+    place_t *place = find_place(to_id, msg->priority);
+    if (place == NULL) {
+        *full |= 1u << to_id;
         return NNG_ENOMEM;
-    q->messages[q->tail] = msg;
-    q->senders[q->tail] = socket_ref(from_id);
-    q->tail = (q->tail + 1) & (MAX_QUEUED_MSGS - 1);
-    q->count++;
+    }
+    take(place);
+    plain_copy(place->body, msg->body, msg->body_len);
+    place->msg.body_len = msg->body_len;
+    place->msg.priority = msg->priority;
+    place->msg.checksum = msg->checksum;
+    place->from  = socket_ref(from_id);
+    place->to    = to_id;
+    place->order = next_order++;
     return NNG_OK;
 }
 
-/* Copy src_msg body into a fresh allocation and enqueue at sock_id. */
-static int deliver_copy(int from_id, int sock_id, const nng_msg_t *src_msg) {
-    nng_msg_t *copy;
-    int rv = nng_msg_alloc(&copy, 0);
-    if (rv != NNG_OK)
-        return rv;
-    if (src_msg->body_len > 0) {
-        rv = nng_msg_append(copy, src_msg->body, src_msg->body_len);
-        if (rv != NNG_OK) { nng_msg_free(copy); return rv; }
+/* Deliver to each peer that has a free place. It is an error only if there are
+ * peers and none of them has one. */
+static int deliver_to_all(int from_id, const int *peers, int n,
+                          const nng_msg_t *msg, uint32_t *full) {
+    int delivered = 0;
+    for (int i = 0; i < n; i++)
+        if (deliver_copy(from_id, peers[i], msg, full) == NNG_OK) delivered++;
+    return (n > 0 && delivered == 0) ? NNG_ENOMEM : NNG_OK;
+}
+
+/* Deliver to one of the peers, in turn. A peer without a free place loses its
+ * turn, so it cannot stop the messages to the others. */
+static int deliver_to_next(int from_id, const int *peers, int n,
+                           const nng_msg_t *msg, uint32_t *full) {
+    if (n == 0) return NNG_ENOTSUP;
+    uint32_t refused = 0u;
+    int idx = sock_state[from_id].rr_idx;
+    for (int tried = 0; tried < n; tried++, idx++) {
+        if (idx >= n) idx = 0;      /* also if peers have closed */
+        if (deliver_copy(from_id, peers[idx], msg, &refused) == NNG_OK) {
+            sock_state[from_id].rr_idx = idx + 1;
+            return NNG_OK;
+        }
     }
-    rv = enqueue_incoming(from_id, sock_id, copy);
-    if (rv != NNG_OK)
-        nng_msg_free(copy);
-    return rv;
+    *full |= refused;
+    return NNG_ENOMEM;
+}
+
+static bool comes_before(const place_t *a, const place_t *b) {
+    /* The difference is also correct after next_order starts again at 0. */
+    return (int32_t)(a->order - b->order) < 0;
+}
+
+/* The next message that waits for a socket, or NULL. */
+static place_t *next_message(int id) {
+    place_t *next = NULL;
+    for (uint32_t from = 0u; from < MAX_DOMAINS; from++) {
+        place_t *pair = pair_of(from, socket_pool[id].domain);
+        for (int i = 0; i < PLACES_PER_PAIR; i++) {
+            if (!pair[i].in_use || pair[i].to != id) continue;
+            if (next == NULL || comes_before(&pair[i], next)) next = &pair[i];
+        }
+    }
+    return next;
 }
 
 /* Return true if a SUB socket's subscription list accepts msg.
@@ -176,7 +254,7 @@ static bool sub_accepts(int sock_id, const nng_msg_t *msg) {
 
 /* Fill peers_out[] with socket IDs connected to sock_id whose
  * protocol matches proto_filter.  For BUS, both pipe directions
- * are matched.  Returns peer count. */
+ * are matched.  A peer with several pipes counts once.  Returns peer count. */
 static int collect_peers(int sock_id, int proto_filter,
                          int *peers_out, int max_peers) {
     int n = 0;
@@ -189,9 +267,12 @@ static int collect_peers(int sock_id, int proto_filter,
         } else {
             if (pipes[i].src == sock_id)      peer = pipes[i].dst;
         }
-        if (peer >= 0 && socket_valid(peer) &&
-            socket_pool[peer].protocol == proto_filter)
-            peers_out[n++] = peer;
+        if (peer < 0 || !socket_valid(peer) ||
+            socket_pool[peer].protocol != proto_filter)
+            continue;
+        int known = 0;
+        while (known < n && peers_out[known] != peer) known++;
+        if (known == n) peers_out[n++] = peer;
     }
     return n;
 }
@@ -201,84 +282,39 @@ static int collect_peers(int sock_id, int proto_filter,
 void nng_init(void) {
     log_message(LOG_INFO, "Initializing NNG compatibility layer\n");
     init_crc32_table();
-    for (int i = 0; i < MAX_MESSAGES; i++) {
-        msg_slots[i].msg    = NULL;
-        msg_slots[i].buffer = NULL;
-        msg_slots[i].in_use = false;
-    }
-    for (int i = 0; i < MAX_SOCKETS; i++) {
-        socket_pool[i].id = -1;
-        recv_queues[i].head = recv_queues[i].tail = recv_queues[i].count = 0;
-        for (int j = 0; j < MAX_QUEUED_MSGS; j++)
-            recv_queues[i].messages[j] = NULL;
-        sock_state[i].rr_idx        = 0;
-        sock_state[i].answer_to     = NO_SOCKET;
-        sock_state[i].survey_active = false;
-        sock_state[i].num_topics    = 0;
-    }
-    for (int i = 0; i < MAX_PIPES; i++)
-        pipes[i].in_use = false;
+    nng_shutdown();
     log_message(LOG_INFO, "NNG compatibility layer initialized\n");
 }
 
 void nng_shutdown(void) {
-    for (int i = 0; i < MAX_MESSAGES; i++) {
-        if (msg_slots[i].in_use) {
-            if (msg_slots[i].buffer) free_memory(msg_slots[i].buffer);
-            if (msg_slots[i].msg)    free_memory(msg_slots[i].msg);
-            msg_slots[i].in_use = false;
-        }
-    }
-    for (int i = 0; i < MAX_SOCKETS; i++) {
-        incoming_queue_t *q = &recv_queues[i];
-        for (int j = 0; j < MAX_QUEUED_MSGS; j++) {
-            if (q->messages[j]) { nng_msg_free(q->messages[j]); q->messages[j] = NULL; }
-        }
+    /* The second message starts again at 0, so that the tests cover that case. */
+    next_order = UINT32_MAX;
+    for (int i = 0; i < MAX_PLACES; i++)
+        release(&places[i]);
+    for (int i = 0; i < MAX_SOCKETS; i++)
         socket_pool[i].id = -1;
-    }
     for (int i = 0; i < MAX_PIPES; i++)
         pipes[i].in_use = false;
 }
 
-/* ── Message pool API ─────────────────────────────────────────── */
+/* ── Message API ──────────────────────────────────────────────── */
 
 int nng_msg_alloc(nng_msg_t **msgp, size_t size) {
-    if (!msgp) return NNG_EINVAL;
-    int slot = -1;
-    for (int i = 0; i < MAX_MESSAGES; i++) {
-        if (!msg_slots[i].in_use) { slot = i; break; }
+    if (!msgp || size > MSG_BUFFER_SIZE) return NNG_EINVAL;
+    for (int i = FIRST_DRAFT; i < MAX_PLACES; i++) {
+        if (places[i].in_use) continue;
+        take(&places[i]);
+        *msgp = &places[i].msg;
+        return NNG_OK;
     }
-    if (slot < 0) return NNG_ENOMEM;
-    if (size > MSG_BUFFER_SIZE) return NNG_EINVAL;
-
-    nng_msg_t *msg = (nng_msg_t *)alloc_memory(sizeof(nng_msg_t));
-    if (!msg) return NNG_ENOMEM;
-
-    /* Always the full size, whatever the caller asked for: nng_msg_append
-     * lets every message grow to MSG_BUFFER_SIZE. */
-    void *buf = alloc_memory(MSG_BUFFER_SIZE);
-    if (!buf) { free_memory(msg); return NNG_ENOMEM; }
-
-    msg->body = buf; msg->body_len = 0;
-    msg->header = NULL; msg->header_len = 0;
-    msg->flags = 0; msg->checksum = 0;
-
-    msg_slots[slot].msg    = msg;
-    msg_slots[slot].buffer = buf;
-    msg_slots[slot].in_use = true;
-    *msgp = msg;
-    return NNG_OK;
+    return NNG_ENOMEM;
 }
 
 int nng_msg_free(nng_msg_t *msg) {
     if (!msg) return NNG_EINVAL;
-    for (int i = 0; i < MAX_MESSAGES; i++) {
-        if (msg_slots[i].in_use && msg_slots[i].msg == msg) {
-            free_memory(msg_slots[i].buffer);
-            free_memory(msg);
-            msg_slots[i].msg    = NULL;
-            msg_slots[i].buffer = NULL;
-            msg_slots[i].in_use = false;
+    for (int i = 0; i < MAX_PLACES; i++) {
+        if (places[i].in_use && &places[i].msg == msg) {
+            release(&places[i]);
             return NNG_OK;
         }
     }
@@ -308,15 +344,15 @@ void *nng_msg_body(const nng_msg_t *msg) {
 
 /* ── Socket API ───────────────────────────────────────────────── */
 
-int nng_socket_create(nng_socket_t *sock, int protocol) {
-    if (!sock) return NNG_EINVAL;
+int nng_socket_create(nng_socket_t *sock, int protocol, uint32_t domain) {
+    if (!sock || domain >= MAX_DOMAINS) return NNG_EINVAL;
     int id = -1;
     for (int i = 0; i < MAX_SOCKETS; i++) {
         if (socket_pool[i].id < 0) { id = i; break; }
     }
     if (id < 0) return NNG_ENOMEM;
 
-    sock->id = id; sock->protocol = protocol; sock->flags = 0;
+    sock->id = id; sock->protocol = protocol; sock->domain = domain;
     socket_pool[id] = *sock;
     times_opened[id]++;
     sock_state[id].rr_idx        = 0;
@@ -331,11 +367,9 @@ int nng_socket_close(nng_socket_t *sock) {
     if (!sock || !socket_valid(sock->id)) return NNG_EINVAL;
     int id = sock->id;
 
-    incoming_queue_t *q = &recv_queues[id];
-    for (int i = 0; i < MAX_QUEUED_MSGS; i++) {
-        if (q->messages[i]) { nng_msg_free(q->messages[i]); q->messages[i] = NULL; }
+    for (int i = 0; i < FIRST_DRAFT; i++) {
+        if (places[i].in_use && places[i].to == id) release(&places[i]);
     }
-    q->head = q->tail = q->count = 0;
 
     for (int i = 0; i < MAX_PIPES; i++) {
         if (pipes[i].in_use && (pipes[i].src == id || pipes[i].dst == id))
@@ -399,9 +433,10 @@ int nng_sub_unsubscribe(nng_socket_t *sock, const void *topic, size_t topic_len)
 
 /* ── nng_send: per-protocol routing ──────────────────────────── */
 
-int nng_send(nng_socket_t *sock, nng_msg_t *msg, int flags) {
-    (void)flags;
+int nng_send(nng_socket_t *sock, nng_msg_t *msg, uint32_t *full) {
     if (!sock || !msg || !socket_valid(sock->id)) return NNG_EINVAL;
+    uint32_t ignored = 0u;
+    if (!full) full = &ignored;
 
     int id    = sock->id;
     int proto = socket_pool[id].protocol;
@@ -411,59 +446,49 @@ int nng_send(nng_socket_t *sock, nng_msg_t *msg, int flags) {
     switch (proto) {
 
     /* PUB: fan-out to all connected SUBs that pass topic filter */
-    case NNG_PROTO_PUB0:
+    case NNG_PROTO_PUB0: {
         n = collect_peers(id, NNG_PROTO_SUB0, peers, MAX_SOCKETS);
+        int accepting = 0;
         for (int i = 0; i < n; i++) {
-            if (sub_accepts(peers[i], msg))
-                deliver_copy(id, peers[i], msg);  /* best-effort: drop on full */
+            if (sub_accepts(peers[i], msg)) peers[accepting++] = peers[i];
         }
+        rv = deliver_to_all(id, peers, accepting, msg, full);
         break;
+    }
 
     /* PUSH: round-robin to one connected PULL socket */
-    case NNG_PROTO_PUSH0: {
+    case NNG_PROTO_PUSH0:
         n = collect_peers(id, NNG_PROTO_PULL0, peers, MAX_SOCKETS);
-        if (n == 0) { rv = NNG_ENOTSUP; break; }
-        int idx = sock_state[id].rr_idx;
-        if (idx < 0 || idx >= n) idx = 0;
-        rv = deliver_copy(id, peers[idx], msg);
-        sock_state[id].rr_idx = (idx + 1 >= n) ? 0 : idx + 1;
+        rv = deliver_to_next(id, peers, n, msg, full);
         break;
-    }
 
     /* REQ: round-robin to one REP */
-    case NNG_PROTO_REQ0: {
+    case NNG_PROTO_REQ0:
         n = collect_peers(id, NNG_PROTO_REP0, peers, MAX_SOCKETS);
-        if (n == 0) { rv = NNG_ENOTSUP; break; }
-        int idx = sock_state[id].rr_idx;
-        if (idx < 0 || idx >= n) idx = 0;
-        rv = deliver_copy(id, peers[idx], msg);
-        if (rv == NNG_OK)
-            sock_state[id].rr_idx = (idx + 1 >= n) ? 0 : idx + 1;
+        rv = deliver_to_next(id, peers, n, msg, full);
         break;
-    }
 
-    /* REP: answer the request that this socket received last */
+    /* REP: answer the request that this socket received last. If the answer has
+     * no place, the service can send it again. */
     case NNG_PROTO_REP0: {
         socket_ref_t req = sock_state[id].answer_to;
-        sock_state[id].answer_to = NO_SOCKET;
-        if (!socket_ref_valid(req)) { rv = NNG_ENOTSUP; break; }
-        rv = deliver_copy(id, req.id, msg);
+        rv = socket_ref_valid(req) ? deliver_copy(id, req.id, msg, full) : NNG_ENOTSUP;
+        if (rv != NNG_ENOMEM) sock_state[id].answer_to = NO_SOCKET;
         break;
     }
 
     /* BUS: forward to all connected peers (bidirectional, no loopback) */
     case NNG_PROTO_BUS0:
         n = collect_peers(id, NNG_PROTO_BUS0, peers, MAX_SOCKETS);
-        for (int i = 0; i < n; i++)
-            deliver_copy(id, peers[i], msg);
+        rv = deliver_to_all(id, peers, n, msg, full);
         break;
 
     /* SURVEYOR: broadcast to all RESPONDENTs; arm the survey timer */
     case NNG_PROTO_SURVEYOR0: {
         n = collect_peers(id, NNG_PROTO_RESPONDENT0, peers, MAX_SOCKETS);
         if (n == 0) { rv = NNG_ENOTSUP; break; }
-        for (int i = 0; i < n; i++)
-            deliver_copy(id, peers[i], msg);
+        rv = deliver_to_all(id, peers, n, msg, full);
+        if (rv != NNG_OK) break;
         sock_state[id].survey_active  = true;
         sock_state[id].survey_deadline =
             hw_get_jiffies() + SURVEYOR_TIMEOUT_TICKS;
@@ -474,13 +499,14 @@ int nng_send(nng_socket_t *sock, nng_msg_t *msg, int flags) {
      * still open */
     case NNG_PROTO_RESPONDENT0: {
         socket_ref_t surveyor = sock_state[id].answer_to;
-        sock_state[id].answer_to = NO_SOCKET;
-        if (!socket_ref_valid(surveyor)) { rv = NNG_ENOTSUP; break; }
-        if (!sock_state[surveyor.id].survey_active ||
-            hw_get_jiffies() > sock_state[surveyor.id].survey_deadline) {
-            rv = NNG_ETIMEDOUT; break;
-        }
-        rv = deliver_copy(id, surveyor.id, msg);
+        if (!socket_ref_valid(surveyor))
+            rv = NNG_ENOTSUP;
+        else if (!sock_state[surveyor.id].survey_active ||
+                 hw_get_jiffies() > sock_state[surveyor.id].survey_deadline)
+            rv = NNG_ETIMEDOUT;
+        else
+            rv = deliver_copy(id, surveyor.id, msg, full);
+        if (rv != NNG_ENOMEM) sock_state[id].answer_to = NO_SOCKET;
         break;
     }
 
@@ -488,7 +514,7 @@ int nng_send(nng_socket_t *sock, nng_msg_t *msg, int flags) {
     case NNG_PROTO_PAIR1: {
         n = collect_peers(id, NNG_PROTO_PAIR1, peers, MAX_SOCKETS);
         if (n == 0) { rv = NNG_ENOTSUP; break; }
-        rv = deliver_copy(id, peers[0], msg);
+        rv = deliver_copy(id, peers[0], msg, full);
         break;
     }
 
@@ -515,20 +541,13 @@ int nng_recv(nng_socket_t *sock, nng_msg_t **msgp, int flags) {
         hw_get_jiffies() > sock_state[id].survey_deadline)
         sock_state[id].survey_active = false;
 
-    incoming_queue_t *q = &recv_queues[id];
-    if (q->count == 0) {
-        /* SURVEYOR returns ETIMEDOUT once survey window closes */
-        if (socket_pool[id].protocol == NNG_PROTO_SURVEYOR0 &&
-            !sock_state[id].survey_active)
-            return NNG_ETIMEDOUT;
-        return NNG_ETIMEDOUT;
-    }
+    place_t *next = next_message(id);
+    if (next == NULL) return NNG_ETIMEDOUT;
 
-    *msgp = q->messages[q->head];
-    q->messages[q->head] = NULL;
-    sock_state[id].answer_to = q->senders[q->head];
-    q->head = (q->head + 1) & (MAX_QUEUED_MSGS - 1);
-    q->count--;
+    /* The message keeps its place until nng_msg_free. */
+    next->to = -1;
+    sock_state[id].answer_to = next->from;
+    *msgp = &next->msg;
     return NNG_OK;
 }
 
@@ -567,11 +586,14 @@ int validate_message(const message_t *msg) {
 #define WIRE_OPERATION 1u
 #define WIRE_CHECKSUM  5u
 #define WIRE_PAYLOAD   9u
+_Static_assert(WIRE_PAYLOAD + MAX_MSG_SIZE <= MSG_BUFFER_SIZE,
+               "the longest message must fit into its place");
 
 int lugh_message_to_nng(const message_t *lugh_msg, nng_msg_t **nng_msg) {
     if (!lugh_msg || !nng_msg) return NNG_EINVAL;
     int rv = nng_msg_alloc(nng_msg, 0);
     if (rv != NNG_OK) return rv;
+    (*nng_msg)->priority = lugh_msg->priority;
 
     uint8_t  priority  = (uint8_t)lugh_msg->priority;
     uint32_t operation = lugh_msg->operation;
