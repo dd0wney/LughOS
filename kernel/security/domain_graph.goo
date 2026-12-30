@@ -1,0 +1,87 @@
+// The domain transition matrix: which security domain can reach which. See
+// include/domain_graph.h for the design and for the functions that C calls.
+//
+// The matrix has one life: init, edges, seal. Each step works once and in that
+// order, and every call out of order leaves the matrix as it was. A domain that
+// does not exist reaches nothing, and before the init nobody reaches anything.
+//
+// What this file does not decide:
+//   - CAP_CROSS_DOMAIN. kernel/ipc/ipc.c lets a task or channel with that
+//     capability cross domains without an edge here.
+//   - The wait for the serial ports. log_message and auditor_domain_edge wait
+//     for a port without a limit, so a port that hangs stops the kernel. The
+//     auditor writes only for an accepted edge, thus only before the seal. A refusal
+//     comes before its log message, so such a stop cannot open the matrix.
+//   - A record for every edge. While the auditor is off, auditor_domain_edge
+//     writes nothing and does not say so. The edge is set all the same.
+package domaingraph
+
+const (
+	maxDomains = 8 // MAX_DOMAINS
+
+	logInfo  = 1
+	logError = 3
+)
+
+// scripts/witness.py finds domain_edges and edges_sealed by name in the memory
+// of the kernel. Goo makes all three visible to C, so the build refuses any
+// other object that uses them: see scripts/check_private_data.py.
+var (
+	domain_edges [maxDomains]uint32 // bit b of row a: domain a can reach domain b
+	edges_ready  int32              // the init is done
+	edges_sealed int32
+)
+
+extern "C" func log_message(level int32, format string, args ...any)
+extern "C" func auditor_domain_edge(src uint32, dst uint32, added uint32)
+
+// domain_edges_init lets each domain reach itself only. It works once: another
+// init would erase edges that already have an audit record, or break the seal.
+func domain_edges_init() {
+	if edges_ready != 0 || edges_sealed != 0 {
+		log_message(logError, "domain_graph: init refused, matrix unchanged\n")
+		return
+	}
+	for i := uint32(0); i < maxDomains; i++ {
+		domain_edges[i] = 1 << i
+	}
+	edges_ready = 1
+	log_message(logInfo, "domain_graph: matrix initialised (identity, %u domains)\n", uint32(maxDomains))
+}
+
+func domain_edge_allowed(src uint32, dst uint32) int32 {
+	if src >= maxDomains || dst >= maxDomains {
+		return 0
+	}
+	return int32((domain_edges[src] >> dst) & 1)
+}
+
+// domain_edge_set returns 0, -1 for a domain that does not exist, or -2 if the
+// matrix takes no edges: it is sealed, or its init is not done. The init would
+// erase such an early edge, but the audit record of the edge would stay.
+func domain_edge_set(src uint32, dst uint32) int32 {
+	if src >= maxDomains || dst >= maxDomains {
+		log_message(logError, "domain_edge_set: out-of-range domain (%u -> %u, max=%u)\n", src, dst, uint32(maxDomains))
+		return -1
+	}
+	if edges_sealed != 0 {
+		log_message(logError, "domain_edge_set: refused (matrix sealed, %u -> %u)\n", src, dst)
+		return -2
+	}
+	if edges_ready == 0 {
+		log_message(logError, "domain_edge_set: refused (no init yet, %u -> %u)\n", src, dst)
+		return -2
+	}
+	domain_edges[src] |= 1 << dst
+	log_message(logInfo, "domain_edge_set: edge %u -> %u allowed\n", src, dst)
+	auditor_domain_edge(src, dst, 1)
+	return 0
+}
+
+func domain_edges_seal() {
+	if edges_sealed != 0 {
+		return
+	}
+	edges_sealed = 1
+	log_message(logInfo, "domain_graph: matrix sealed\n")
+}

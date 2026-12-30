@@ -4,12 +4,14 @@
  * Links the object of the x86 kernel: see tests/host/i386/runtime.c.
  *
  * The matrix has one life: init, edges, seal. Nothing can bring it back to the
- * start, so these tests run in that order in one process.
+ * start, so these tests run in that order in one process. The argument
+ * "seal_first" runs the one test that needs a different order.
  *
  * Build and run: make host-test
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "auditor.h"
 #include "domain_graph.h"
 
@@ -23,6 +25,10 @@
 } while (0)
 
 #define PAIRS (MAX_DOMAINS * MAX_DOMAINS)
+
+/* Only for the test of damaged memory. In the kernel no other object can use it:
+ * see scripts/check_private_data.py. */
+extern uint32_t domain_edges[MAX_DOMAINS];
 
 /* What each domain can reach, by the rules of the header. */
 static uint32_t model[MAX_DOMAINS];
@@ -89,10 +95,28 @@ static void check_bad_ids_refused(const char *when) {
     check_matrix(when);
 }
 
+/* A refused init leaves an error in the log, and the matrix as it was. */
+static void check_init_refused(const char *when) {
+    uint32_t errors = errors_logged;
+    records.count = 0;
+    domain_edges_init();
+    CHECK(errors_logged == errors + 1u && records.count == 0u,
+          "%s: init: errors=%u records=%u", when, errors_logged - errors, records.count);
+    check_matrix(when);
+}
+
 /* ── Tests ────────────────────────────────────────────────────── */
 
 static void test_nothing_is_allowed_before_init(void) {
     check_matrix("before init");
+}
+
+/* The init would erase such an edge, but its audit record would stay. */
+static void test_edge_before_init_is_refused(void) {
+    for (uint32_t pair = 0; pair < PAIRS; pair++) {
+        check_set_refused("before init", pair / MAX_DOMAINS, pair % MAX_DOMAINS, -2);
+    }
+    check_bad_ids_refused("before init");
 }
 
 static void test_init_gives_the_identity(void) {
@@ -129,6 +153,21 @@ static void test_bad_ids_are_refused(void) {
     check_bad_ids_refused("open matrix");
 }
 
+/* A row has 32 bits and 8 domains. Damage in the other bits allows nothing. */
+static void test_damaged_bits_allow_nothing(void) {
+    for (uint32_t src = 0; src < MAX_DOMAINS; src++) domain_edges[src] |= UINT32_MAX << MAX_DOMAINS;
+    check_matrix("damaged bits");
+    for (uint32_t src = 0; src < MAX_DOMAINS; src++) domain_edges[src] &= ~(UINT32_MAX << MAX_DOMAINS);
+}
+
+/* A second init would erase edges that already have an audit record. */
+static void test_second_init_is_refused(void) {
+    check_init_refused("second init");
+    records.count = 0;
+    CHECK(domain_edge_set(0, 0) == 0 && records.count == 1u,
+          "the matrix is not open after a refused init");
+}
+
 static void test_seal_refuses_every_edge(void) {
     for (int again = 0; again < 2; again++) {
         domain_edges_seal();
@@ -140,14 +179,39 @@ static void test_seal_refuses_every_edge(void) {
     }
 }
 
-int main(void) {
+static void test_init_cannot_break_the_seal(void) {
+    check_init_refused("init after the seal");
+    for (uint32_t pair = 0; pair < PAIRS; pair++) {
+        check_set_refused("init after the seal", pair / MAX_DOMAINS, pair % MAX_DOMAINS, -2);
+    }
+    check_matrix("init after the seal");
+}
+
+/* A matrix that is sealed before its init allows nothing, for ever. */
+static void test_seal_first(void) {
+    domain_edges_seal();
+    check_init_refused("seal first");
+    check_set_refused("seal first", 1, 1, -2);
+    check_matrix("seal first");
+}
+
+int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } tests[] = {
         { "nothing_is_allowed_before_init", test_nothing_is_allowed_before_init },
+        { "edge_before_init_is_refused", test_edge_before_init_is_refused },
         { "init_gives_the_identity", test_init_gives_the_identity },
         { "edges_match_model", test_edges_match_model },
         { "bad_ids_are_refused", test_bad_ids_are_refused },
+        { "damaged_bits_allow_nothing", test_damaged_bits_allow_nothing },
+        { "second_init_is_refused", test_second_init_is_refused },
         { "seal_refuses_every_edge", test_seal_refuses_every_edge },
+        { "init_cannot_break_the_seal", test_init_cannot_break_the_seal },
     };
+    if (argc > 1 && strcmp(argv[1], "seal_first") == 0) {
+        test_seal_first();
+        printf("PASS: seal_first\n");
+        return 0;
+    }
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
         tests[i].run();
         printf("PASS: %s\n", tests[i].name);

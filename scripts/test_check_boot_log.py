@@ -111,6 +111,7 @@ RISCV_GOOD = """\
 [00000000] Frame allocator tests: 3/3 passed
 [00000000] Message queue tests: 4/4 passed
 [00000000] Ring buffer tests: 2/2 passed
+[00000000] Domain matrix tests: 2/2 passed
 [00000000] Message transport tests: 3/3 passed
 [00000000] User pointer test 1 PASS: 15 limits
 """
@@ -141,6 +142,7 @@ RISCV_CASES = [
         "Frame allocator tests: 3/3 passed",
         "Message queue tests: 4/4 passed",
         "Ring buffer tests: 2/2 passed",
+        "Domain matrix tests: 2/2 passed",
         "Message transport tests: 3/3 passed",
         "User pointer test 1 PASS",
     )

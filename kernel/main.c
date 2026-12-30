@@ -1096,6 +1096,68 @@ static void test_ring_buffer(void) {
     log_message(LOG_INFO, "Ring buffer tests: %d/2 passed\n", pass);
 }
 
+/* ── Domain matrix tests ───────────────────────────────────────────
+ * tests/host/test_domains.c has the thorough test, but only for the x86
+ * object. These run the object of each architecture. RISC-V stops before the
+ * seal, so the first test does not need it. Neither test adds an edge: a new
+ * edge would be one more staged record in the audit stream. */
+static void test_domain_matrix(void) {
+    log_message(LOG_INFO, "Testing domain matrix...\n");
+    int pass = 0;
+    uint32_t i;
+
+    /* Subtest 1: a domain that does not exist reaches nothing. */
+    {
+        static const uint32_t bad[] = { MAX_DOMAINS, 32u, UINT32_MAX };
+        int refused = 1;
+        for (i = 0u; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            refused &= domain_edge_allowed(bad[i], 0u) == 0 &&
+                       domain_edge_allowed(0u, bad[i]) == 0 &&
+                       domain_edge_set(bad[i], 0u) == -1 &&
+                       domain_edge_set(0u, bad[i]) == -1;
+        }
+        if (refused) {
+            log_message(LOG_INFO, "Domain test 1 PASS: bad domains refused\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR, "Domain test 1 FAIL: a bad domain was accepted\n");
+        }
+    }
+
+    /* Subtest 2: a second init changes nothing. Enforcement test 5 added the
+     * edge 0->1, and its audit record is already out. */
+    {
+        int kept = domain_edge_allowed(0u, 1u);
+        domain_edges_init();
+        kept &= domain_edge_allowed(0u, 1u);
+        for (i = 0u; i < MAX_DOMAINS; i++) {
+            kept &= domain_edge_allowed(i, i);
+        }
+        if (kept && !domain_edge_allowed(1u, 0u)) {
+            log_message(LOG_INFO, "Domain test 2 PASS: second init refused, edge kept\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR, "Domain test 2 FAIL: the second init changed the matrix\n");
+        }
+    }
+
+    log_message(LOG_INFO, "Domain matrix tests: %d/2 passed\n", pass);
+}
+
+/* Call this after domain_edges_seal. */
+static void test_domain_seal(void) {
+    int pass = 0;
+    domain_edges_init();
+    if (domain_edge_set(3u, 4u) == -2 && !domain_edge_allowed(3u, 4u) &&
+        domain_edge_allowed(0u, 1u) && domain_edge_allowed(3u, 3u)) {
+        log_message(LOG_INFO, "Domain seal test PASS: init and new edge refused\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Domain seal test FAIL: the sealed matrix changed\n");
+    }
+    log_message(LOG_INFO, "Domain seal tests: %d/1 passed\n", pass);
+}
+
 /* ── Message transport tests ──────────────────────────────────────
  *
  * What ipc_send puts into a channel must come out of ipc_recv unchanged,
@@ -2526,6 +2588,7 @@ void kmain(void) {
     test_frame_allocator();
     test_message_queue();
     test_ring_buffer();
+    test_domain_matrix();
     test_message_transport();
     test_user_pointers();
     test_mmu_protection();
@@ -2546,6 +2609,9 @@ void kmain(void) {
     // All policy mutations are done — seal the domain matrix so a
     // compromised user task cannot widen cross-domain reachability.
     domain_edges_seal();
+#ifndef LUGH_CAPTURE_BUILD
+    test_domain_seal();
+#endif
 
     // Initialize user mode subsystem
     log_message(LOG_INFO, "Initializing user mode subsystem\n");
