@@ -36,6 +36,9 @@ KERNEL = {"x86": "0x00100000", "arm": "0x00010000"}
 # How QEMU shows that the CPU runs in the normal mode of the kernel. On ARM, the
 # kernel must not continue in the mode of the fault, which has its own stack.
 KERNEL_MODE = {"x86": "CPL=0", "arm": " svc32"}
+# One look can come during a timer interrupt, which has its own mode on ARM. A
+# kernel that continued in the mode of a fault never shows the normal mode.
+SAMPLES = 5
 HEAP = "0x00800000"
 # The last word of user memory, as the positive control.
 USER = "0x007ffffc"
@@ -210,7 +213,11 @@ def boot(arch, tree, case):
             elif len(heartbeats(records(telemetry), program_task(text),
                                 REC_TASK_CREATE if case.endless else REC_TASK_EXIT)) >= 3:
                 break
-        registers, _ = qemu.communicate(b"info registers\nquit\n", timeout=10)
+        for _ in range(SAMPLES):
+            qemu.stdin.write(b"info registers\n")
+            qemu.stdin.flush()
+            time.sleep(0.01)
+        registers, _ = qemu.communicate(b"quit\n", timeout=10)
     finally:
         qemu.kill()
         qemu.wait()
