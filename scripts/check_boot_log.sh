@@ -48,6 +48,7 @@ if [ "${ARCH}" = "riscv" ]; then
         "Message queue tests: 4/4 passed"
         "Ring buffer tests: 2/2 passed"
         "Domain matrix tests: 2/2 passed"
+        "SHA-256 tests: 4/4 passed"
         "Message transport tests: 3/3 passed"
         "User pointer test 1 PASS"
     )

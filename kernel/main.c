@@ -1183,6 +1183,65 @@ static void test_domain_matrix(void) {
     log_message(LOG_INFO, "Domain matrix tests: %d/2 passed\n", pass);
 }
 
+/* ── test_sha256 ───────────────────────────────────────────────────
+ * Pins kernel/sha256.goo on each architecture: two published values of FIPS
+ * 180-4, and one of Python's hashlib with every byte value. The host test has
+ * the rest: tests/host/test_sha256.c. */
+static void test_sha256(void) {
+    static const char one_block[] = "abc";
+    static const char two_blocks[] = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    static const sha256_digest_t one_block_digest = { {
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    } };
+    static const sha256_digest_t two_blocks_digest = { {
+        0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93, 0x0c, 0x3e, 0x60, 0x39,
+        0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67, 0xf6, 0xec, 0xed, 0xd4, 0x19, 0xdb, 0x06, 0xc1,
+    } };
+    static const sha256_digest_t every_byte_digest = { {
+        0x40, 0xaf, 0xf2, 0xe9, 0xd2, 0xd8, 0x92, 0x2e, 0x47, 0xaf, 0xd4, 0x64, 0x8e, 0x69, 0x67, 0x49,
+        0x71, 0x58, 0x78, 0x5f, 0xbd, 0x1d, 0xa8, 0x70, 0xe7, 0x11, 0x02, 0x66, 0xbf, 0x94, 0x48, 0x80,
+    } };
+    uint8_t every_byte[256];
+    int pass = 0;
+    sha256_digest_t digest = { { 0u } };
+
+    if (sha256(one_block, sizeof(one_block) - 1u, &digest) &&
+        sha256_equal(&digest, &one_block_digest)) {
+        log_message(LOG_INFO, "SHA-256 test 1 PASS: one block\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "SHA-256 test 1 FAIL: digest starts with 0x%x\n", digest.bytes[0]);
+    }
+
+    if (sha256(two_blocks, sizeof(two_blocks) - 1u, &digest) &&
+        sha256_equal(&digest, &two_blocks_digest)) {
+        log_message(LOG_INFO, "SHA-256 test 2 PASS: two blocks\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "SHA-256 test 2 FAIL: digest starts with 0x%x\n", digest.bytes[0]);
+    }
+
+    for (size_t i = 0; i < sizeof(every_byte); i++) every_byte[i] = (uint8_t)i;
+    if (sha256(every_byte, sizeof(every_byte), &digest) &&
+        sha256_equal(&digest, &every_byte_digest)) {
+        log_message(LOG_INFO, "SHA-256 test 3 PASS: every byte value\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "SHA-256 test 3 FAIL: digest starts with 0x%x\n", digest.bytes[0]);
+    }
+
+    digest = two_blocks_digest;
+    digest.bytes[sizeof(digest.bytes) - 1u] ^= 1u;
+    if (!sha256_equal(&digest, &two_blocks_digest)) {
+        log_message(LOG_INFO, "SHA-256 test 4 PASS: one changed bit is not equal\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "SHA-256 test 4 FAIL: one changed bit is equal\n");
+    }
+    log_message(LOG_INFO, "SHA-256 tests: %d/4 passed\n", pass);
+}
+
 /* Call this after domain_edges_seal. */
 static void test_domain_seal(void) {
     int pass = 0;
@@ -2634,6 +2693,7 @@ void kmain(void) {
     test_message_queue();
     test_ring_buffer();
     test_domain_matrix();
+    test_sha256();
     test_message_transport();
     test_user_pointers();
     test_mmu_protection();

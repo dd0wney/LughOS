@@ -113,7 +113,7 @@ KERNEL_SRC = $(KERNEL_COMMON_SRC)
 SCHEDULER_SRC = services/scheduler/round_robin.c
 # Each .goo file has a .symbols file beside it: see scripts/check_symbols.py.
 GOO_SRC = services/scheduler/utils.goo kernel/ring_buffer.goo kernel/security/domain_graph.goo \
-          kernel/mm/frames.goo
+          kernel/mm/frames.goo kernel/sha256.goo
 STORAGE_SRC = services/storage/storage.c services/storage/transactions.c
 UPDATE_SRC = services/update/update.c services/update/sandbox.c
 AUDITOR_SRC = services/auditor/exporter.c
@@ -474,7 +474,7 @@ security-check:
 # object of the x86 kernel, so it tests the code that the kernel runs. An
 # x86-64 Linux runs the i386 program directly.
 HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains \
-             build/host/test_frames
+             build/host/test_frames build/host/test_sha256
 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
@@ -487,6 +487,7 @@ build/host/test_queue: services/scheduler/utils.x86.o
 build/host/test_ring: kernel/ring_buffer.x86.o
 build/host/test_domains: kernel/security/domain_graph.x86.o
 build/host/test_frames: kernel/mm/frames.x86.o
+build/host/test_sha256: kernel/sha256.x86.o kernel/crypto.x86.o
 
 # FORCE, because nothing here tracks the headers. One build takes a second.
 build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE
