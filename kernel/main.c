@@ -949,7 +949,8 @@ void test_frame_allocator(void) {
  * (services/scheduler/utils.goo), so that a replacement of that file can be
  * judged by the boot log. */
 
-/* Static because it is 147 KB: no stack or kernel allocator can hold it. */
+/* Static because it is 9 KB: too large for the kernel allocator, and too much
+ * of a kernel stack. */
 static priority_queue_t test_queue;
 
 static void make_queue_message(message_t *msg, uint32_t priority,
