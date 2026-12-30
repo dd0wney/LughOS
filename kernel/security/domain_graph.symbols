@@ -1,0 +1,4 @@
+# Symbols that kernel/security/domain_graph.goo can use. See
+# scripts/check_symbols.py.
+auditor_domain_edge
+log_message
