@@ -672,10 +672,8 @@ void test_task_caps(void) {
  *   (3) TASK_TERMINATED tasks are skipped by the scheduler,
  *   (4) control returns to kernel_task after all children terminate.
  *
- * The test sweeps any stale READY tasks in tasks[] before yielding —
- * specifically the leaked task from test_task_caps subtest 1, which
- * has no saved frame (never set up by task_setup_initial_frame). The
- * scheduler still picks such a task, and task_yield then does nothing.
+ * The test ends every older task before it yields, so that only its own
+ * two take turns.
  */
 static volatile int task_a_runs = 0;
 static volatile int task_b_runs = 0;
@@ -712,8 +710,6 @@ void test_task_lifecycle(void) {
     task_a_runs = 0;
     task_b_runs = 0;
 
-    /* Park stale tasks so the scheduler doesn't pick one with no
-     * valid saved frame. */
     task_t* table = task_table();
     int n = task_table_count();
     for (int i = 0; i < n; i++) {

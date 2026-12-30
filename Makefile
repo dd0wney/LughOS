@@ -477,7 +477,7 @@ security-check:
 HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains \
              build/host/test_frames build/host/test_sha256 \
              build/host/test_update build/host/test_serial \
-             build/host/test_transport
+             build/host/test_transport build/host/test_tasks
 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
@@ -498,6 +498,9 @@ build/host/test_serial: kernel/drivers/serial.x86.o kernel/drivers/console.x86.o
                         services/auditor/exporter.x86.o kernel/ring_buffer.x86.o
 
 build/host/test_transport: kernel/nngcompat.x86.o kernel/ipc/ipc.x86.o
+
+build/host/test_tasks: kernel/sched/task.x86.o services/scheduler/round_robin.x86.o \
+                       kernel/arch/x86/context_switch.x86.o
 
 # FORCE, because nothing here tracks the headers. One build takes a second.
 build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE

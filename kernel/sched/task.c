@@ -142,12 +142,13 @@ int create_task(task_t* spec) {
     t->priority         = spec->priority;
     t->cap_mask         = effective_caps;
     t->domain           = spec->domain;
-    t->state            = TASK_READY;
+    /* It has no code yet, and a user program can create such tasks. The
+     * scheduler must not give them turns, and nothing may switch to one: that
+     * would jump to address 0 in kernel mode. task_setup_initial_frame makes
+     * the task ready. */
+    t->state            = TASK_BLOCKED;
     t->deadline         = spec->deadline;
     t->kernel_stack_top = assign_kernel_stack(slot);
-    /* No frame yet, so nothing may switch to the task. A user program can
-     * create a task, and a switch to one without a frame would jump to
-     * address 0 in kernel mode. task_setup_initial_frame makes it runnable. */
     t->saved_sp         = 0u;
     /* Lineage: every task created via this path has a parent (the
      * caller of create_task). The kernel root task in task_init()
@@ -246,6 +247,7 @@ void task_setup_initial_frame(task_t* t, task_entry_fn entry) {
 #endif
 
     t->saved_sp = (uint32_t)(uintptr_t)sp;
+    t->state    = TASK_READY;
 }
 
 /* Switch to next, and return when something switches back. The interrupt state
