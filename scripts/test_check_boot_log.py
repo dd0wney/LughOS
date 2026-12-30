@@ -98,6 +98,52 @@ CASES = [
     )
 ]
 
+# RISC-V stops in the user pointer tests, so it is judged on what comes before.
+RISCV_GOOD = """\
+[RISCV] Entering kernel main function
+[00000000] Raw NNG test message sent successfully!
+[00000000] Converted LughOS->NNG message sent successfully!
+[00000000] Grid alert sent successfully
+[00000000] Auditor test: record emitted (check /tmp/lugh_ipc.bin)
+[00000000] IPC enforcement tests: 7/7 passed
+[00000000] Task caps tests: 3/3 passed
+[00000000] Task run tests: skipped (no context switch)
+[00000000] Frame allocator tests: 3/3 passed
+[00000000] Message queue tests: 4/4 passed
+[00000000] Message transport tests: 3/3 passed
+[00000000] User pointer test 1 PASS: 15 limits
+"""
+
+def riscv_without(text):
+    lines = RISCV_GOOD.splitlines(keepends=True)
+    kept = [line for line in lines if text not in line]
+    assert len(kept) == len(lines) - 1, f"{text!r} must match one line of RISCV_GOOD"
+    return "".join(kept)
+
+
+RISCV_CASES = [
+    ("riscv: good log", RISCV_GOOD, 0, ""),
+    ("riscv: empty log", "", 1, "Entering kernel main function"),
+    ("riscv: _start did not run", "OpenSBI v1.7\n", 1, "Entering kernel main function"),
+    ("riscv: one queue test failed",
+     RISCV_GOOD.replace("queue tests: 4/4", "queue tests: 3/4"), 1, "3/4"),
+    ("riscv: FAIL line", RISCV_GOOD + "User pointer test 1 FAIL: case 2\n", 1,
+     "User pointer test 1 FAIL:"),
+] + [
+    (f"riscv: no result: {line}", riscv_without(line), 1, line) for line in (
+        "Raw NNG test message sent successfully",
+        "Converted LughOS->NNG message sent successfully",
+        "Grid alert sent successfully",
+        "Auditor test: record emitted",
+        "IPC enforcement tests: 7/7 passed",
+        "Task caps tests: 3/3 passed",
+        "Frame allocator tests: 3/3 passed",
+        "Message queue tests: 4/4 passed",
+        "Message transport tests: 3/3 passed",
+        "User pointer test 1 PASS",
+    )
+]
+
 
 def run(*args):
     return subprocess.run([SCRIPT, *args], capture_output=True, text=True,
@@ -118,6 +164,18 @@ def main():
             if got.returncode != status or report not in got.stdout:
                 failures.append(f"{name}: exit {got.returncode} (expected {status}), "
                                 f"output {got.stdout!r}")
+        with open(kernel, "wb") as f:
+            f.write(KERNEL)
+        for name, text, status, report in RISCV_CASES:
+            with open(log, "w", encoding="utf-8") as f:
+                f.write(text)
+            got = run(log, kernel, "riscv")
+            if got.returncode != status or report not in got.stdout:
+                failures.append(f"{name}: exit {got.returncode} (expected {status}), "
+                                f"output {got.stdout!r}")
+            # The short list is for RISC-V only.
+            if run(log, kernel).returncode != 1:
+                failures.append(f"{name}: passed as another architecture")
         for name, args in (("missing log", (os.path.join(tmp, "none"), kernel)),
                            ("missing kernel", (log, os.path.join(tmp, "none"))),
                            ("no arguments", ())):
@@ -130,7 +188,7 @@ def main():
         for failure in failures:
             print(f"  - {failure}")
         return 1
-    print(f"PASS: all {len(CASES) + 3} boot-log checks passed")
+    print(f"PASS: all {len(CASES) + len(RISCV_CASES) + 3} boot-log checks passed")
     return 0
 
 

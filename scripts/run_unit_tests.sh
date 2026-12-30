@@ -22,11 +22,12 @@
 # Exit status:
 #   0  the architecture booted and every self-test passed
 #   1  it did not, or the kernel image is absent
-#   2  the architecture is not exercised (see the riscv note below)
+#   2  it booted and passed the tests that it reaches, but it does not reach
+#      all of them (riscv: see check_boot_log.sh)
 #
-# 2 is distinct from 0 on purpose. A caller that treats "not exercised" as
-# a pass reports a green tick for an architecture nothing ran, which is the
-# report claiming more than it checked.
+# 2 is distinct from 0 on purpose. A caller that treats a partial run as a
+# pass reports a green tick for tests that nothing ran, which is the report
+# claiming more than it checked.
 #
 # Set LUGHOS_TEST_TIMEOUT to change the per-boot limit (default 40s).
 
@@ -77,22 +78,11 @@ case "${ARCH}" in
             > /dev/null 2>&1 < /dev/null
         ;;
     riscv)
-        # NOT GATED. The RISC-V kernel builds and OpenSBI hands control to
-        # it, but its console path emits empty "[LOG]" lines forever and it
-        # never reaches the tests. That is a bring-up defect in the RISC-V
-        # port, not a regression this script should fail on.
-        #
-        # When the console is repaired, delete this branch so riscv falls
-        # through to the same output check as the others.
-        echo -e "${YELLOW}riscv: build-only, boot not yet exercised${NC}"
-        {
-            echo "- ⚠️ kernel_boot: not exercised"
-            echo ""
-            echo "The RISC-V console emits empty \`[LOG]\` records and the"
-            echo "kernel never reaches the test groups. Build is checked;"
-            echo "boot is not."
-        } >> "${REPORT}"
-        exit 2
+        timeout "${TIMEOUT}" qemu-system-riscv64 \
+            -M virt -bios default \
+            -kernel "${KERNEL}" \
+            -nographic \
+            > "${LOG}" 2>&1 < /dev/null
         ;;
     *)
         echo -e "${RED}Unknown architecture: ${ARCH}${NC}"
@@ -104,11 +94,20 @@ esac
 # QEMU's exit status is deliberately ignored: a healthy boot never ends, so it
 # is always the 124 of the timeout. The log decides.
 verdict=0
-reason=$(./scripts/check_boot_log.sh "${LOG}" "${KERNEL}") || verdict=1
+reason=$(./scripts/check_boot_log.sh "${LOG}" "${KERNEL}" "${ARCH}") || verdict=1
 
 # Surface each test group's tally so a partial failure is visible.
 grep -aE "tests: [0-9]+/[0-9]+|tests: PASS|Update test" "${LOG}" \
     | sed 's/^/    /' >> "${REPORT}" || true
+
+if [ ${verdict} -eq 0 ] && [ "${ARCH}" = "riscv" ]; then
+    echo -e "${YELLOW}✓ riscv booted and passed the tests that it reaches${NC}"
+    {
+        echo ""
+        echo "- ⚠️ kernel_boot: partial, it stops in the user pointer tests"
+    } >> "${REPORT}"
+    exit 2
+fi
 
 if [ ${verdict} -eq 0 ]; then
     echo -e "${GREEN}✓ ${ARCH} booted and passed${NC}"

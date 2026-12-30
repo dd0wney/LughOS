@@ -642,6 +642,10 @@ static void test_task_lifecycle_body_b(void) {
 }
 
 void test_task_lifecycle(void) {
+#if defined(__riscv)
+    log_message(LOG_INFO, "Task lifecycle test: skipped (no context switch)\n");
+    return;
+#endif
     log_message(LOG_INFO, "Testing task lifecycle (context switch)...\n");
     task_a_runs = 0;
     task_b_runs = 0;

@@ -12,11 +12,11 @@
 | **Laws for AI agents** | Four capability bits, which a child task can only narrow. Domain rules that are sealed at boot | Time limits, revocation, and human grants |
 | **Live swap** | Workflow engine with undo steps. Swap hooks in the scheduler and storage interfaces | A real swap: the hooks are empty and nothing calls them |
 | **The witness** | 11 auditor record types, sent out over a serial port. In QEMU, `scripts/witness.py` reads the domain matrix from the memory of the kernel and exposes every difference from the audit records | The same check for tasks, capabilities, and channels. A hash chain between records. A way to read memory on real hardware |
-| **Platforms** | x86 and ARM boot in QEMU, and CI fails on any failed boot test. RISC-V builds | A boot on real hardware, drivers other than the console, and a target that runs beside Linux |
+| **Platforms** | x86 and ARM boot in QEMU, and CI fails on any failed boot test. RISC-V boots in QEMU and passes its tests up to the user pointer tests | A boot on real hardware, drivers other than the console, and a target that runs beside Linux |
 
 ## Known defects
 
-* **RISC-V: the boot never reaches the tests.** The console prints empty `[LOG]` lines. CI checks only that the kernel builds.
+* **RISC-V: the boot stops in the user pointer tests.** User memory ends at `0x800000`, as on x86 and ARM, but the RISC-V board has no RAM below `0x80000000`. The first write there causes a fault that nothing reports. CI checks every test before that point.
 * **ARM: nothing guards the space between the kernel image and the exception stacks.** About 40 KB is left below `0xC0000`, and the linker script has no `ASSERT` for it.
 
 ## Milestones

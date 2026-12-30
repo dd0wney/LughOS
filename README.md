@@ -145,7 +145,7 @@ make security-check
 
 ## Current Status
 
-The kernel boots and passes its self-tests in QEMU on x86 and ARM. [ROADMAP.md](ROADMAP.md) has the details and the known defects.
+The kernel boots and passes its self-tests in QEMU on x86 and ARM. On RISC-V it passes the first tests and stops in the user pointer tests. [ROADMAP.md](ROADMAP.md) has the details and the known defects.
 
 ## License
 

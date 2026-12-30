@@ -485,7 +485,7 @@ ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
 	@python3 scripts/test_user_isolation.py arm
 endif
 ifeq ($(RISCV_TOOLCHAIN_AVAILABLE),1)
-	@./scripts/run_unit_tests.sh riscv || [ $$? -eq 2 ]  # 2 = not exercised
+	@./scripts/run_unit_tests.sh riscv || [ $$? -eq 2 ]  # 2 = partial
 endif
 	@echo "Tests completed, see test-logs/ directory for details"
 
