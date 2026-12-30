@@ -218,10 +218,12 @@ def runs(arch):
     fast = ((*TURN, "#define TURN_TICKS 1u\n"), TIMER[arch])
     return {
         "yield": {
-            "without a switch": Run(20000),
-            "a switch in each round": Run(20000, switches=True),
+            # The timer must not hide a SYS_YIELD that does nothing.
+            "without a switch": Run(20000, kernel_edits=NO_TIMER_SWITCH),
+            "a switch in each round": Run(20000, switches=True,
+                                          kernel_edits=NO_TIMER_SWITCH),
             "a second program": Run(20000, switches=True, second=True,
-                                    kernel_edits=SECOND_PROGRAM),
+                                    kernel_edits=NO_TIMER_SWITCH + SECOND_PROGRAM),
         },
         "timer": {
             "without a switch": Run(TIMER_ROUNDS, kernel_edits=NO_TIMER_SWITCH),
