@@ -138,6 +138,16 @@ def parse_record(raw: bytes) -> dict:
     }
 
 
+def records_lost(r: dict) -> int:
+    """How many audit records are missing at this place in the stream.
+
+    An OVERFLOW says 1 in `protocol` (AUDITOR_LOST_AT_PORT) if the serial port
+    was not ready. Records of any type are then missing. With 0, a full ring lost
+    messages, and every other record is still there.
+    """
+    return r["operation"] if r["type"] == 1 and r["protocol"] == 1 else 0
+
+
 def _unpack_le32(data: bytes, offset: int) -> int:
     return struct.unpack_from("<I", data, offset)[0]
 
@@ -159,7 +169,8 @@ def format_record(r: dict) -> str:
         )
 
     if r["type"] == 1:  # OVERFLOW
-        return f"[j={j:>7}]  OVERFLOW  dropped={r['operation']}"
+        lost = "records, serial port not ready" if records_lost(r) else "messages, ring full"
+        return f"[j={j:>7}]  OVERFLOW  dropped={r['operation']} ({lost})"
 
     if r["type"] == 11:  # RING_DAMAGED — kernel memory damage, not load
         tail = _unpack_le32(bytes.fromhex(r["payload_hash"]), 0)

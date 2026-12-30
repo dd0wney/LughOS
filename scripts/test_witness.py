@@ -36,6 +36,10 @@ def edge_record(src, dst):
                        struct.pack("<I", 1) + b"\0" * 12)
 
 
+def lost_record(source, count):
+    return struct.pack(RECORD_FMT, MAGIC, 2, 1, 0, 0, 0, source, 0, count, 0, b"\0" * 16)
+
+
 def start_qemu(arch, tmp):
     with open(f"{tmp}/qemu.err", "wb") as errors:
         return subprocess.Popen(
@@ -126,6 +130,9 @@ def main(arch):
         expect("record for a rule that memory does not hold", DISAGREE,
                "3 -> 4: records say yes, memory says no",
                write("extra.bin", records + edge_record(3, 4)))
+        expect("record for a rule, and lost records", CANNOT_TELL, "5 audit records were lost",
+               write("lost.bin", records + edge_record(3, 4) + lost_record(1, 5)))
+        expect("lost messages", AGREE, records=write("ring.bin", records + lost_record(0, 5)))
         expect("last record incomplete", AGREE, records=write("torn.bin", records + b"\x49"))
         expect("no records", CANNOT_TELL, "no audit records", write("empty.bin", b""))
         expect("damaged stream", CANNOT_TELL, "record 0", write("bad.bin", b"\0" + records))

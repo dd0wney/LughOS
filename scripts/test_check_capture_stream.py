@@ -32,10 +32,10 @@ REAL_OP = 0x00010234
 TASK_PARENT_NONE = 0xFFFFFFFF
 
 
-def make_record(rec_type, operation=0, magic=MAGIC, checksum=0):
+def make_record(rec_type, operation=0, magic=MAGIC, checksum=0, protocol=0):
     return struct.pack(RECORD_FMT,
         magic, VERSION, rec_type, 1000,
-        0, 0, 0, 0,
+        0, 0, protocol, 0,
         operation, checksum, b"\x00" * 16)
 
 
@@ -105,6 +105,15 @@ def test_ring_damaged_fails_clean():
     expect_rc(task_create() + ring_damaged(), "clean", 1)
 
 
+def test_records_lost_at_the_port_fail_clean():
+    # Records of any type are missing from such a stream.
+    out = expect_rc(task_create() + make_record(REC_OVERFLOW, protocol=1, operation=5),
+                    "clean", 1)
+    assert "5 records lost" in out, out
+    # A full ring loses messages under load. That is real traffic.
+    expect_rc(task_create() + make_record(REC_OVERFLOW, operation=5), "clean", 0)
+
+
 def test_damage_record_must_hold_the_damaged_index():
     # The kernel resets the ring after the report. In the other order the
     # record would hold two good indexes, and the evidence would be lost.
@@ -120,6 +129,20 @@ def test_reader_tells_damage_from_overflow():
         assert part in damage, damage
     overflow = format_record(parse_record(make_record(REC_OVERFLOW, operation=3)))
     assert "OVERFLOW" in overflow and "DAMAGED" not in overflow, overflow
+    at_port = format_record(parse_record(make_record(REC_OVERFLOW, protocol=1, operation=3)))
+    assert "dropped=3" in overflow and "serial port" not in overflow, overflow
+    assert "dropped=3" in at_port and "serial port" in at_port, at_port
+
+
+def test_graph_says_if_records_are_lost():
+    for source, warns in ((0, False), (1, True)):
+        stream = task_create() + make_record(REC_OVERFLOW, protocol=source, operation=5)
+        result = subprocess.run(
+            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                          "reconstruct_graph.py"), "/dev/stdin"],
+            input=stream, capture_output=True, check=False)
+        assert result.returncode == 0 and b"digraph" in result.stdout, result
+        assert (b"5 records were lost" in result.stderr) == warns, result.stderr
 
 
 def test_real_fault_is_clean():
@@ -173,8 +196,10 @@ TESTS = [
     test_bad_magic_fails,
     test_staged_requires_every_fingerprint,
     test_ring_damaged_fails_clean,
+    test_records_lost_at_the_port_fail_clean,
     test_damage_record_must_hold_the_damaged_index,
     test_reader_tells_damage_from_overflow,
+    test_graph_says_if_records_are_lost,
 ]
 
 
