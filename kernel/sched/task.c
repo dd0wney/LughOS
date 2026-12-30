@@ -6,6 +6,9 @@
 
 extern scheduler_ops_t rr_scheduler;
 
+/* TASK_SAVED_SP_OFFSET in context_switch.S of each architecture. */
+_Static_assert(offsetof(task_t, saved_sp) == 36u, "the context switch uses this offset");
+
 /* Static task table per NASA Power of Ten rule 5 (no dynamic allocation
  * after init) and rule 2 (statically determinable upper bound). The
  * kernel task lives in slot 0 — Phase 3 A1 made this the single source
@@ -226,10 +229,15 @@ static void setup_initial_frame(task_t* t, task_entry_fn entry) {
 }
 #endif
 
+/* A turn starts between two ticks, so this is 10 to 20 ms at 100 Hz. */
+#define TURN_TICKS 2u
+static uint32_t turn_began;
+
 /* Switch to next, and return when something switches back. The interrupt state
  * and the register set move together, so interrupts are masked across the
  * switch. */
 static void switch_to(task_t* next) {
+    turn_began = (uint32_t)hw_get_jiffies();
 #if defined(__arm__)
     spl_t old = splhigh();
     arm_context_switch(current_task, next);
@@ -308,6 +316,10 @@ bool task_yield(void) {
     switch_to(next);
     check_tasks();
     return true;
+}
+
+void task_user_interrupted(void) {
+    if ((uint32_t)hw_get_jiffies() - turn_began >= TURN_TICKS) (void)task_yield();
 }
 
 int task_start(task_t* t, task_entry_fn entry) {

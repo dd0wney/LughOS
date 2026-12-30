@@ -116,6 +116,11 @@ void x86_context_switch(task_t* prev, task_t* next);
 typedef void (*task_entry_fn)(void);
 bool task_yield(void);
 
+/* The end of each interrupt that came during user code calls this. If the turn of
+ * the task is over, the next ready task gets the CPU. An interrupt of kernel code
+ * must not call it: the kernel has no locks against a switch at any moment. */
+void task_user_interrupted(void);
+
 /* What is wrong in the task table, or NULL: exactly one task runs, it is
  * current_task, and each task that waits has its saved stack pointer in its own
  * stack. A wrong switch breaks this at once, but a crash can come much later. */

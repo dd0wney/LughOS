@@ -114,4 +114,8 @@ void do_irq(struct regs *r) {
         irq_handlers[irq].fn(irq, irq_handlers[irq].cookie);
 
     irq_eoi(irq);
+
+    /* The interrupted state is on the kernel stack of the task, so a different
+     * task can run before this returns. */
+    if ((r->cs & 3u) == 3u) task_user_interrupted();
 }

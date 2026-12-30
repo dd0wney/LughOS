@@ -26,6 +26,8 @@
 
 void log_message(log_level_t level, const char *format, ...) { (void)level; (void)format; }
 void cpu_halt(void) { CHECK(false, "the kernel stopped"); for (;;) {} }
+static uint64_t now;
+uint64_t hw_get_jiffies(void) { return now; }
 spl_t splhigh(void) { return 0u; }
 void splx(spl_t old) { (void)old; }
 void auditor_task_create(uint32_t id, uint32_t parent, uint32_t caps, uint32_t domain,
@@ -207,6 +209,29 @@ static void take_turns(void) {
     }
 }
 
+/* A task that never gives the CPU back, as the timer sees it: the clock runs, and
+ * each interrupt can end the turn. */
+static uint32_t turn_ticks;
+static void use_cpu(void) {
+    for (;;) {
+        now++;
+        turn_ticks++;
+        task_user_interrupted();
+    }
+}
+
+static void test_turn_has_a_limit(void) {
+    now = UINT32_MAX - 40u;         /* the clock passes 32 bits during the test */
+    start();
+    CHECK(task_start(new_task(), use_cpu) == 0 && task_start(new_task(), use_cpu) == 0, "start");
+    for (int turn = 0; turn < 50; turn++) {
+        turn_ticks = 0u;
+        CHECK(task_yield(), "no switch");
+        CHECK(turn_ticks == 4u, "two tasks used %u ticks, not 2 each", turn_ticks);
+        now += 1000u;               /* the time of others does not count */
+    }
+}
+
 static uint32_t random_state = 1u;
 static uint32_t random_below(uint32_t n) {
     random_state ^= random_state << 13;
@@ -281,6 +306,7 @@ int main(void) {
     RUN(check_finds_damage);
     RUN(kernel_task_continues);
     RUN(only_a_waiting_task_can_start);
+    RUN(turn_has_a_limit);
     RUN(random_tasks_take_their_turns);
     return 0;
 }

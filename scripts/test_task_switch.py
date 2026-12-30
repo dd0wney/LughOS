@@ -20,7 +20,8 @@ from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_user_isolation import (  # noqa: E402
-    BOOT_LIMIT_S, QEMU, SOURCES, build, read, stop, stopping)
+    BOOT_LIMIT_S, QEMU, REC_HEARTBEAT, REC_TASK_CREATE, REC_TASK_EXIT, SOURCES, build,
+    read, records, stop, stopping)
 
 # Each round changes every register, and the carry flag goes from one addition
 # to the next. So one wrong bit after a switch changes the result. The counter
@@ -146,9 +147,9 @@ unsigned calculate(unsigned seed, unsigned rounds);
 static volatile unsigned checked, damaged;
 
 static void show(const char *name, unsigned value) {
-    char text[12] = "00000000\\n";
-    for (int i = 7; i >= 0; i--, value >>= 4) text[i] = "0123456789abcdef"[value & 15u];
-    print(name);
+    char text[24] = "         00000000\\n";       /* one call, so nothing comes between */
+    for (int i = 0; name[i] != '\\0'; i++) text[i] = name[i];
+    for (int i = 16; i > 8; i--, value >>= 4) text[i] = "0123456789abcdef"[value & 15u];
     print(text);
 }
 
@@ -158,12 +159,17 @@ int main(void) {
         const unsigned first = calculate(2u, %(rounds)s / 100u);
         for (;; checked++) if (calculate(2u, %(rounds)s / 100u) != first) damaged++;
     }
-    show("result: ", calculate(1u, %(rounds)s));
-    show("checked: ", checked);
-    show("damaged: ", damaged);
+    static unsigned long long spec[16];
+    syscall(4 /* SYS_CREATE_TASK */, (unsigned)spec, 0, 0);     /* a mark in the audit stream */
+    show("result:", calculate(1u, %(rounds)s));
+    show("checked:", checked);
+    show("damaged:", damaged);
     return 0;
 }
 """
+
+# Some seconds: the test needs the time of at least one heartbeat.
+TIMER_ROUNDS = 200_000_000
 
 # A second task runs the same program on its own user stack.
 SECOND_STACK = "0x006f0000u"
@@ -186,18 +192,27 @@ void kmain(void) {{
 )
 
 
+# How long a turn is, and how often the timer interrupts.
+TURN = ("kernel/sched/task.c", "#define TURN_TICKS 2u\n")
+TIMER = {
+    "x86": ("kernel/main.c", "pit_init(100);", "pit_init(2000);"),
+}
+NO_TIMER_SWITCH = ((*TURN, "#define TURN_TICKS UINT32_MAX\n"),)
+
+
 class Run(NamedTuple):
     """One boot of the calculation."""
     rounds: int
     switches: bool = False      # with SYS_YIELD in each round
     second: bool = False        # beside a second program
     kernel_edits: tuple = ()
+    min_heartbeats: int = 0     # so many while the program runs, for each 100 ticks
 
 
-def runs(_arch):
+def runs(arch):
     """Return groups of runs. In each group, the first run has no switches, and
     all the others must give the same result."""
-    return {
+    groups = {
         "yield": {
             "without a switch": Run(20000),
             "a switch in each round": Run(20000, switches=True),
@@ -205,6 +220,17 @@ def runs(_arch):
                                     kernel_edits=SECOND_PROGRAM),
         },
     }
+    if arch in TIMER:
+        # Many more switches, at many more different instructions.
+        fast = ((*TURN, "#define TURN_TICKS 1u\n"), TIMER[arch])
+        groups["timer"] = {
+            "without a switch": Run(TIMER_ROUNDS, kernel_edits=NO_TIMER_SWITCH),
+            "the normal timer": Run(TIMER_ROUNDS, min_heartbeats=1),
+            "a fast timer": Run(TIMER_ROUNDS, kernel_edits=fast, min_heartbeats=10),
+            "a second program": Run(TIMER_ROUNDS, second=True, min_heartbeats=10,
+                                    kernel_edits=fast + SECOND_PROGRAM),
+        }
+    return groups
 
 
 def calculate(arch, base, name, run):
@@ -225,15 +251,22 @@ def calculate(arch, base, name, run):
             f.write(text.replace(old, new))
             f.truncate()
     build(arch, tree)
-    log = boot(arch, tree)
+    log, audit = boot(arch, tree)
 
     values = {key: int(value, 16) for key, value in
-              re.findall(r"^(result|checked|damaged): ([0-9a-f]{8})$", log, re.M)}
+              re.findall(r"^(result|checked|damaged): +([0-9a-f]{8})$", log, re.M)}
     wrong = []
     if "the kernel continues" not in log or len(values) != 3:
         wrong.append(f"the program did not end; log: {log[-300:]!r}")
     if re.search(r"PANIC|FAIL: ", log):
         wrong.append(f"the kernel reports a problem; log: {log[-300:]!r}")
+    # Only a heartbeat between the first action of the program, which creates a
+    # task, and its end proves a switch.
+    start, end = (max((i for i, r in enumerate(audit) if r["type"] == record), default=0)
+                  for record in (REC_TASK_CREATE, REC_TASK_EXIT))
+    beats = sum(r["type"] == REC_HEARTBEAT for r in audit[start:end])
+    if beats < run.min_heartbeats:
+        wrong.append(f"only {beats} heartbeats, so there were not enough switches")
     if values.get("damaged"):
         wrong.append(f"{values['damaged']} wrong results in the second program")
     if bool(values.get("checked")) != run.second:
@@ -242,11 +275,13 @@ def calculate(arch, base, name, run):
 
 
 def boot(arch, tree):
-    """Boot the kernel in tree until the first program ended. Return its log."""
-    path = os.path.join(tree, "boot.log")
+    """Boot the kernel in tree until the first program ended. Return its log and
+    the audit records."""
+    path, telemetry = os.path.join(tree, "boot.log"), os.path.join(tree, "telemetry.bin")
     with subprocess.Popen(
             QEMU[arch] + ["-kernel", f"build/{arch}/lughos.bin", "-display", "none",
-                          "-no-reboot", "-serial", f"file:{path}", "-serial", "null"],
+                          "-no-reboot", "-serial", f"file:{path}", "-serial",
+                          f"file:{telemetry}"],
             cwd=tree, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL) as qemu:
         try:
@@ -256,7 +291,7 @@ def boot(arch, tree):
                     break
         finally:
             qemu.kill()
-    return read(path).decode(errors="replace")
+    return read(path).decode(errors="replace"), records(telemetry)
 
 
 def main(arch):

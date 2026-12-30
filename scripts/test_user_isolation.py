@@ -130,6 +130,13 @@ def cases(arch):
         found[f"write {address}"] = Case(
             f"*(volatile unsigned int *){address} = 0x41414141u;", data_fault(address))
     if x86:
+        found["endless loop"] = Case("for (;;) { }", endless=True)
+        # The new tasks have no code, so they must not take the turns.
+        found["endless loop and a full task table"] = Case(
+            "static unsigned long long spec[16];\n"
+            "    for (int i = 0; i < 1100; i++)\n"
+            "        syscall(SYS_CREATE_TASK, (unsigned int)spec, 0, 0);\n"
+            "    for (;;) { }", endless=True)
         found["divide by zero"] = Case(
             '__asm__ volatile("xorl %%ecx, %%ecx; divl %%ecx" ::: "eax", "ecx", "edx");',
             illegal(0))
