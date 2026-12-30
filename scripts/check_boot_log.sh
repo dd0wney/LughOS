@@ -76,6 +76,12 @@ if [ -n "${abort}" ]; then
     fail "kernel aborted: ${abort}"
 fi
 
+# A failure could be in the part that is not there. Look for each end of the
+# report, because the timer interrupt of x86 can write its line into the middle.
+while IFS= read -r line; do
+    fail "gap in the log: ${line}"
+done < <(grep -aE '\[log port|bytes lost\]' "${LOG}")
+
 # The kernel has no signatures, so no line can say anything true about one.
 # The first real signature must change this rule.
 while IFS= read -r line; do

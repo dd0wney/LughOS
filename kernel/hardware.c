@@ -21,7 +21,7 @@ uint8_t inb(uint16_t port) {
 }
 #else
 /* Non-x86 has no port-I/O instruction; all device access is memory-mapped
- * and routed through arch-specific MMIO in log.c / console.c / exporter.c.
+ * and routed through arch-specific MMIO, for example in drivers/serial.c.
  * These stubs exist only so the linker can resolve cross-arch references
  * that are guarded by `#ifdef __i386__` at every actual call site.
  *

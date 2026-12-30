@@ -4,6 +4,7 @@
 A clean capture has the kernel_task backfill record and no staged record.
 The backfill is the TASK_CREATE that task_emit_kernel_create_event() emits
 first on each boot. Its presence shows the auditor path worked for this boot.
+It also has no record that the serial port lost, because a gap is no real traffic.
 A staged capture has a FAULT 0xDEAD0000, a FAULT 0xCAFE0000, a DOMAIN_EDGE and
 a RING_DAMAGED. These come from the self-tests, not from real traffic.
 
@@ -18,7 +19,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from read_telemetry import (  # noqa: E402
-    MAGIC, RECORD_SIZE, TASK_PARENT_NONE, _unpack_le32, parse_record)
+    MAGIC, RECORD_SIZE, TASK_PARENT_NONE, _unpack_le32, parse_record, records_lost)
 
 REC_TASK_CREATE = 4
 REC_DOMAIN_EDGE = 8
@@ -119,10 +120,11 @@ def main():
 
     staged = staged_records(records)
 
+    lost = sum(records_lost(r) for r in records)
     has_backfill = any(is_kernel_backfill(r) for r in records)
 
     if args.expect == "clean":
-        met = not staged and has_backfill
+        met = not staged and has_backfill and lost == 0
     else:
         missing = STAGED_FINGERPRINTS - {fingerprint(r) for r in staged}
         met = not missing
@@ -131,6 +133,8 @@ def main():
     detail = ""
     if args.expect == "clean" and not has_backfill:
         detail = ", no kernel_task backfill"
+    if args.expect == "clean" and lost:
+        detail += f", {lost} records lost at the serial port"
     if args.expect == "staged" and not met:
         # Name the absent fingerprint: it points at the self-test or the
         # serial path that failed to reach the capture.

@@ -34,6 +34,8 @@ import struct
 import sys
 from dataclasses import dataclass, field
 
+from read_telemetry import records_lost
+
 RECORD_FMT  = "<IHHQBBBBII16s"
 RECORD_SIZE = struct.calcsize(RECORD_FMT)
 MAGIC       = 0x4C474849
@@ -229,6 +231,7 @@ def main() -> int:
 
     state = GraphState()
     processed = 0
+    lost = 0
     for i in range(len(blob) // RECORD_SIZE):
         chunk = blob[i * RECORD_SIZE : (i + 1) * RECORD_SIZE]
         rec = parse_record(chunk)
@@ -238,6 +241,11 @@ def main() -> int:
             break
         apply_record(state, rec)
         processed += 1
+        lost += records_lost(rec)
+
+    if lost:
+        print(f"reconstruct_graph: {lost} records were lost, so the graph can be wrong",
+              file=sys.stderr)
 
     if args.summary:
         print(f"# graph state @ "

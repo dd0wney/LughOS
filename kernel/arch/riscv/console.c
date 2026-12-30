@@ -15,17 +15,9 @@
 #define UART_MSR 0x06 // Modem Status Register
 #define UART_SCR 0x07 // Scratch Register
 
-// Line Status Register bits
-#define LSR_RX_READY 0x01   // Receiver Ready
-#define LSR_TX_EMPTY 0x20   // Transmitter Empty
-
 // Use memory-mapped I/O for RISC-V
 static inline void mmio_write(uintptr_t addr, uint8_t value) {
     *((volatile uint8_t *)addr) = value;
-}
-
-static inline uint8_t mmio_read(uintptr_t addr) {
-    return *((volatile uint8_t *)addr);
 }
 
 // Initialize the RISC-V UART
@@ -38,22 +30,4 @@ void riscv_console_init(void) {
     mmio_write(UART0_BASE + UART_LCR, 0x03);  // 8 bits, no parity, 1 stop bit
     mmio_write(UART0_BASE + UART_FCR, 0x07);  // Enable FIFO, clear, 14-byte threshold
     mmio_write(UART0_BASE + UART_MCR, 0x03);  // DTR, RTS
-}
-
-// Write a character to RISC-V UART
-void riscv_console_putchar(char c) {
-    // Wait for transmitter to be empty
-    while ((mmio_read(UART0_BASE + UART_LSR) & LSR_TX_EMPTY) == 0) {
-        // Spin
-    }
-    
-    // Write the character
-    mmio_write(UART0_BASE + UART_THR, c);
-}
-
-// Write a string to RISC-V UART
-void riscv_console_write(const char *str, size_t len) {
-    for (size_t i = 0; i < len; i++) {
-        riscv_console_putchar(str[i]);
-    }
 }

@@ -39,6 +39,8 @@ import struct
 import sys
 from collections import Counter
 
+from read_telemetry import parse_record, records_lost
+
 RECORD_FMT  = "<IHHQBBBBII16s"
 RECORD_SIZE = struct.calcsize(RECORD_FMT)
 MAGIC       = 0x4C474849
@@ -109,6 +111,9 @@ def main() -> int:
             counter[f"UNKNOWN({rec_type})"] += 1
         else:
             counter[REC_TYPE_NAME[rec_type]] += 1
+            lost = records_lost(parse_record(chunk))
+            if lost:
+                failures.append(f"record {i}: the serial port lost {lost} records before it")
             if args.verbose:
                 print(f"  [{i:3d}] j={jiffies:>7} {REC_TYPE_NAME[rec_type]}")
 

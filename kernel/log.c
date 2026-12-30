@@ -1,10 +1,8 @@
 #include "lugh.h"
-#include "hardware.h"
+#include "serial.h"
 #include <stdint.h>
 
 // Function prototypes
-static void init_serial(void);
-static void serial_write(uint8_t c);
 static void kputchar(char c);
 static void kprintf(const char* format, va_list args);
 
@@ -16,64 +14,6 @@ void log_tick(void) {
     log_ticks++;
 }
 
-/* Per-arch serial backend. Each arch must provide init_serial + serial_write.
- * Arch-specific MMIO addresses are declared here rather than in a header so
- * the log subsystem stays self-contained as the early-boot debug surface. */
-
-#ifdef __i386__
-/* x86: 16550-compatible UART at COM1 (0x3F8). */
-static void init_serial(void) {
-    outb(0x3F9, 0x00);    /* disable interrupts                       */
-    outb(0x3FB, 0x80);    /* DLAB on                                  */
-    outb(0x3F8, 0x03);    /* divisor low — 38400 baud                 */
-    outb(0x3F9, 0x00);    /* divisor high                             */
-    outb(0x3FB, 0x03);    /* 8N1, DLAB off                            */
-    outb(0x3FA, 0xC7);    /* FIFO on, clear, 14-byte threshold        */
-    outb(0x3FC, 0x0B);    /* DTR + RTS                                */
-}
-
-static void serial_write(uint8_t c) {
-    while ((inb(0x3FD) & 0x20) == 0) { /* spin until LSR THRE         */ }
-    outb(0x3F8, c);
-}
-
-#elif defined(__arm__)
-/* ARM: PL011 UART0 on QEMU's `versatilepb` board.
- * Base 0x101F1000. DR at +0x00, FR at +0x18 (bit 5 = TXFF).
- * The QEMU PL011 model is usable from reset, so no init is required. */
-#define PL011_DR (*(volatile uint32_t *)(0x101F1000u + 0x00u))
-#define PL011_FR (*(volatile uint32_t *)(0x101F1000u + 0x18u))
-#define PL011_FR_TXFF (1u << 5)
-
-static void init_serial(void) {
-    /* No-op: QEMU's PL011 model accepts writes from reset. A real board
-     * would set IBRD/FBRD for baud and enable TX/RX via CR here. */
-}
-
-static void serial_write(uint8_t c) {
-    while ((PL011_FR & PL011_FR_TXFF) != 0u) { /* spin while TX FIFO full */ }
-    PL011_DR = (uint32_t)c;
-}
-
-#elif defined(__riscv)
-/* RISC-V: NS16550 UART of the QEMU `virt` board, which OpenSBI has set up. */
-#define NS16550_THR (*(volatile uint8_t *)0x10000000u)
-#define NS16550_LSR (*(volatile uint8_t *)0x10000005u)
-#define NS16550_LSR_THRE 0x20u
-
-static void init_serial(void) { }
-
-static void serial_write(uint8_t c) {
-    while ((NS16550_LSR & NS16550_LSR_THRE) == 0u) { /* spin until THR empty */ }
-    NS16550_THR = c;
-}
-
-#else
-/* Fallback: no serial backend. Logs are silent. */
-static void init_serial(void) { }
-static void serial_write(uint8_t c) { (void)c; }
-#endif
-
 // Basic implementation of kernel console output 
 // Outputs to both VGA and serial port
 static void kputchar(char c) {
@@ -82,10 +22,10 @@ static void kputchar(char c) {
     // Initialize serial port if not done yet
     static int initialized = 0;
     if (!initialized) {
-        init_serial();
+        serial_init(SERIAL_LOG);
         initialized = 1;
     }
-    serial_write((uint8_t)c); // Explicit cast for sign-conversion
+    serial_log((uint8_t)c); // Explicit cast for sign-conversion
 #ifdef __i386__
     /* VGA text mode at 0xB8000 — x86 PC-compatible only. On ARM/RISC-V
      * this address is DRAM, so writes would corrupt the kernel. */
@@ -203,8 +143,32 @@ static void kprintf(const char* format, va_list args) {
     }
 }
 
+static void print(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    kprintf(format, args);
+    va_end(args);
+}
+
+/* Say how many bytes the log port lost, when it is ready again. If the report
+ * loses bytes too, the next one gives the new total. */
+static void report_lost_bytes(void) {
+    static uint32_t reported;
+    const uint32_t before = reported;
+    const uint32_t lost = serial_log_lost();
+    if (lost == before) return;
+    reported = lost;    /* first, because the timer interrupt of x86 also logs */
+    if (!serial_put(SERIAL_LOG, '\n')) {
+        reported = before;
+        return;
+    }
+    print("[log port not ready: %u bytes lost]\n", lost - before);
+    if (serial_log_lost() != lost) reported = before;
+}
+
 void log_message(log_level_t level, const char* format, ...) {
     if ((unsigned)level >= (unsigned)LOG_LEVEL_COUNT) return;
+    report_lost_bytes();
     
     // Print timestamp prefix as 8 hex digits, zero-padded
     kputchar('[');

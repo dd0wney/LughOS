@@ -29,7 +29,7 @@ import struct
 import subprocess
 import sys
 
-from read_telemetry import MAGIC, RECORD_SIZE, parse_record
+from read_telemetry import MAGIC, RECORD_SIZE, parse_record, records_lost
 
 REC_DOMAIN_EDGE = 8
 WORD = struct.Struct("<I")
@@ -64,6 +64,8 @@ def matrix_from_records(stream, domains):
         record = parse_record(stream[i * RECORD_SIZE:(i + 1) * RECORD_SIZE])
         if record["magic"] != MAGIC:
             raise CannotTell(f"audit record {i} is damaged")
+        if records_lost(record):
+            raise CannotTell(f"{records_lost(record)} audit records were lost")
         if record["type"] != REC_DOMAIN_EDGE:
             continue
         src, dst = record["operation"], record["checksum"]
