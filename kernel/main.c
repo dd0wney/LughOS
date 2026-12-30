@@ -215,7 +215,7 @@ static bool update_completes(const char *path, const uint8_t *image, size_t size
 /* A refused update must fail at the digest, and not only at some other step. */
 static bool digest_refuses_update(const char *path, const uint8_t *image, size_t size,
                                   const sha256_digest_t *digest) {
-    return !verify_signature(image, size, digest) &&
+    return !update_image_matches(image, size, digest) &&
            !update_completes(path, image, size, digest);
 }
 
@@ -2712,9 +2712,6 @@ void kmain(void) {
     storage_init();
 
     frame_allocator_init(MM_FRAME_POOL_START, MM_FRAME_POOL_END);
-
-    // Initialize crypto subsystem (depends on memory and security)
-    crypto_init();
 
     // Initialize x86 interrupt subsystem: GDT → IDT → paging → PIC → PIT → enable IRQs
 #if defined(__i386__)

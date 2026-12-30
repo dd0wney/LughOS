@@ -34,11 +34,6 @@ bool security_validate_memory_access(void *addr, size_t size, bool write) {
     return access_allowed;
 }
 
-bool security_generate_random(void *buffer, size_t size) {
-    (void)buffer; (void)size;
-    return false;
-}
-
 static uint8_t hex_digit(char c) {
     return (uint8_t)(c <= '9' ? c - '0' : c - 'a' + 10);
 }

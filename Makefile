@@ -490,7 +490,7 @@ build/host/test_domains: kernel/security/domain_graph.x86.o
 build/host/test_frames: kernel/mm/frames.x86.o
 build/host/test_sha256: kernel/sha256.x86.o kernel/crypto.x86.o
 build/host/test_update: services/update/sandbox.x86.o services/workflow/workflow.x86.o \
-                        kernel/sha256.x86.o
+                        kernel/sha256.x86.o kernel/crypto.x86.o
 
 # FORCE, because nothing here tracks the headers. One build takes a second.
 build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE

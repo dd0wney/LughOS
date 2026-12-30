@@ -115,6 +115,19 @@ void cleanup_update_transaction(struct update_state *state);
 int apply_update(struct update_state *state);
 
 /**
+ * Check that an update image has the expected SHA-256 digest.
+ *
+ * This finds a changed image. It is not a signature: it does not say who made
+ * the image, because anyone can compute the digest of another one.
+ *
+ * @param image Update binary
+ * @param size Size of the image in bytes
+ * @param expected Expected digest of the image
+ * @return true if the image has that digest
+ */
+bool update_image_matches(const uint8_t *image, size_t size, const sha256_digest_t *expected);
+
+/**
  * Process IPC message for update command.
  * 
  * @param operation Operation code from IPC message

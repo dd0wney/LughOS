@@ -63,19 +63,6 @@ void assert_impl(bool cond, const char *message, const char *file, int line) {
     CHECK(cond, "kernel assert: %s, %s:%d", message, file, line);
 }
 
-static void hash(const uint8_t *data, size_t size, sha256_digest_t *digest) {
-    sha256_t hash;
-    sha256_init(&hash);
-    for (size_t i = 0; i < size; i++) sha256_add(&hash, data[i]);
-    sha256_finish(&hash, digest);
-}
-
-bool verify_signature(const uint8_t *image, size_t size, const sha256_digest_t *expected) {
-    sha256_digest_t digest;
-    hash(image, size, &digest);
-    return sha256_equal(&digest, expected);
-}
-
 bool security_validate_memory_access(void *ptr, size_t size, bool is_write) {
     if (fails.no_access) {
         CHECK(ptr == first.image && size == first.state.tx.size && !is_write,
@@ -142,6 +129,10 @@ void auditor_workflow(uint64_t workflow_id, uint32_t owner_task_id, uint32_t ste
 }
 
 /* ── Helpers ──────────────────────────────────────────────────── */
+
+static void hash(const uint8_t *data, size_t size, sha256_digest_t *digest) {
+    CHECK(sha256(data, size, digest), "no digest of %zu bytes", size);
+}
 
 static void prepare(update_t *update, size_t size, uint32_t seed) {
     static char path[] = "service", checkpoint[] = "checkpoint";
@@ -246,6 +237,19 @@ static void test_second_update_is_refused(void) {
     CHECK(apply_update(&second.state) == 0, "the second update fails after the first ended");
 }
 
+static void test_image_check(void) {
+    prepare(&first, IMAGE_SIZE, 3u);
+    const sha256_digest_t *digest = &first.state.tx.hash;
+    CHECK(update_image_matches(first.image, IMAGE_SIZE, digest), "correct image");
+    CHECK(!update_image_matches(NULL, IMAGE_SIZE, digest), "no image");
+    CHECK(!update_image_matches(first.image, 0u, digest), "size 0");
+    CHECK(!update_image_matches(first.image, IMAGE_SIZE, NULL), "no digest");
+    CHECK(!update_image_matches(first.image, IMAGE_SIZE - 1u, digest), "wrong size");
+    fails.no_access = true;
+    CHECK(!update_image_matches(first.image, IMAGE_SIZE, digest), "unreadable image");
+    fails.no_access = false;
+}
+
 static void test_every_magic_byte_counts(void) {
     for (uint32_t i = 0; i < 4u; i++) {
         prepare(&first, IMAGE_SIZE, 3u);
@@ -324,6 +328,7 @@ static void test_full_workflow_table_frees_the_copy(void) {
 
 int main(void) {
 #define RUN(test) do { test_##test(); printf("PASS: %s\n", #test); } while (0)
+    RUN(image_check);
     RUN(good_update);
     RUN(installs_checked_bytes);
     RUN(second_update_is_refused);

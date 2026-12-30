@@ -2,7 +2,6 @@
 #define SECURITY_H
 
 #include "lugh.h"
-#include "crypto.h"
 
 /**
  * Initialize security features of the kernel
@@ -53,27 +52,5 @@ void* security_sanitize_buffer(void* buffer, size_t size);
  * @return true if access is allowed
  */
 bool security_validate_memory_access(void* addr, size_t size, bool write);
-
-/**
- * Generate secure random data (for security operations)
- * 
- * @param buffer Buffer to fill with random data
- * @param size Size of data to generate
- * @return true on success
- */
-bool security_generate_random(void* buffer, size_t size);
-
-/**
- * Check that an update image has the expected SHA-256 digest
- *
- * This finds a changed image. It is not a signature: it does not say who made
- * the image, because anyone can compute the digest of another one.
- *
- * @param image Pointer to update binary image 
- * @param size Size of the binary image
- * @param expected Expected digest of the image
- * @return true if the image has that digest
- */
-bool verify_signature(const uint8_t *image, size_t size, const sha256_digest_t *expected);
 
 #endif /* SECURITY_H */

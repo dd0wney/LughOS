@@ -75,6 +75,24 @@ static bool stage_image(const uint8_t *image, size_t size) {
     return true;
 }
 
+bool update_image_matches(const uint8_t *image, size_t size, const sha256_digest_t *expected) {
+    if (image == NULL || size == 0u || expected == NULL) {
+        log_message(LOG_ERROR, "Invalid parameters for update image check\n");
+        return false;
+    }
+    sha256_digest_t digest;
+    if (!sha256(image, size, &digest)) {
+        log_message(LOG_ERROR, "Update image refused: no digest\n");
+        return false;
+    }
+    if (!sha256_equal(&digest, expected)) {
+        log_message(LOG_ERROR, "Update image refused: wrong digest\n");
+        return false;
+    }
+    log_message(LOG_INFO, "Update image has the expected digest\n");
+    return true;
+}
+
 bool sandbox_apply(const uint8_t *image, size_t size) {
     if (image == NULL || size < 64u || image[0] != 0x7F || image[1] != 'E' ||
         image[2] != 'L' || image[3] != 'F') {
@@ -194,7 +212,7 @@ static int undo_remove_checkpoint(void *ctx) {
 static int step_verify(void *ctx) {
     struct update_state *st = (struct update_state *)ctx;
     st->status = UPDATE_STATUS_VERIFY;
-    if (!verify_signature(stage.bytes, stage.size, &st->tx.hash)) {
+    if (!update_image_matches(stage.bytes, stage.size, &st->tx.hash)) {
         return -1;
     }
     return 0;
