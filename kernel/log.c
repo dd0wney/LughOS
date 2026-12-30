@@ -2,11 +2,6 @@
 #include "hardware.h"
 #include <stdint.h>
 
-// Include debug headers for early boot on RISC-V
-#ifdef __riscv
-#include "main_debug.h"
-#endif
-
 // Function prototypes
 static void init_serial(void);
 static void serial_write(uint8_t c);
@@ -58,6 +53,19 @@ static void init_serial(void) {
 static void serial_write(uint8_t c) {
     while ((PL011_FR & PL011_FR_TXFF) != 0u) { /* spin while TX FIFO full */ }
     PL011_DR = (uint32_t)c;
+}
+
+#elif defined(__riscv)
+/* RISC-V: NS16550 UART of the QEMU `virt` board, which OpenSBI has set up. */
+#define NS16550_THR (*(volatile uint8_t *)0x10000000u)
+#define NS16550_LSR (*(volatile uint8_t *)0x10000005u)
+#define NS16550_LSR_THRE 0x20u
+
+static void init_serial(void) { }
+
+static void serial_write(uint8_t c) {
+    while ((NS16550_LSR & NS16550_LSR_THRE) == 0u) { /* spin until THR empty */ }
+    NS16550_THR = c;
 }
 
 #else
@@ -198,11 +206,6 @@ static void kprintf(const char* format, va_list args) {
 void log_message(log_level_t level, const char* format, ...) {
     if ((unsigned)level >= (unsigned)LOG_LEVEL_COUNT) return;
     
-#ifdef __riscv
-    // For RISC-V, provide early debug output
-    early_debug_print("[LOG] ");
-#endif
-    
     // Print timestamp prefix as 8 hex digits, zero-padded
     kputchar('[');
     unsigned int t = log_ticks;
@@ -223,9 +226,4 @@ void log_message(log_level_t level, const char* format, ...) {
     kprintf(format, args);
     va_end(args);
     kputchar('\n'); // Always end log messages with a newline for clarity
-    
-#ifdef __riscv
-    // Additional newline for RISC-V console readability
-    early_debug_print("\r\n");
-#endif
 }
