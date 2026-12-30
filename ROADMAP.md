@@ -6,7 +6,7 @@
 
 | Area | Exists | Does not exist yet |
 | :--- | :--- | :--- |
-| **Proof-carrying services** | LughOS follows the NASA Power of Ten and SEI CERT C rules. The message queue is written in Goo. Its build fails if the optimised object needs any symbol that `services/scheduler/utils.symbols` does not list, which proves `noalloc` and `nopanic` for that file on x86, ARM and RISC-V. Goo has `--check-fpga`, a source check for heap allocation and unbounded loops | The other services in Goo. A proof of bounded loops and of bounded stack usage |
+| **Proof-carrying services** | LughOS follows the NASA Power of Ten and SEI CERT C rules. The message queue and the ring buffer of the auditor are written in Goo. The build fails if the optimised object needs any symbol that the `.symbols` file beside the source does not list, which proves `noalloc` and `nopanic` for both on x86, ARM and RISC-V. The ring buffer needs no symbol at all. Goo has `--check-fpga`, a source check for heap allocation and unbounded loops | The other services in Goo. A proof of bounded loops and of bounded stack usage |
 | **Isolation** | User mode and system calls on x86 and ARM. The MMU keeps user programs out of kernel memory. A program that causes a CPU exception ends alone, and the kernel continues. One small test program runs in user space | Services in user space: they link into the kernel image today |
 | **The time machine** | Goo's `--sim` replays goroutine schedules from a seed and detects deadlocks. It can inject two faults: a spurious wake-up and a failed thread start | Lost or damaged messages, clock skew, and swap faults. `--sim` refuses the `far` network layer, although its transport is already replaceable (`goo_far_transport_ops`) |
 | **Laws for AI agents** | Four capability bits, which a child task can only narrow. Domain rules that are sealed at boot | Time limits, revocation, and human grants |
@@ -24,7 +24,7 @@
 Each of the first four steps needs the one before it. The witness does not depend on them, but it comes fifth so that the port stays the focus.
 
 1. **Goo for the kernel. Done.** Goo 0.1.0 has `extern "C"`, `--target`, object output, and a check that the object needs no Goo runtime. `scripts/check_symbols.py` adds the list for each service.
-2. **First port. In progress.** Move `services/` to Goo one file at a time, still inside the kernel image. The message queue, `services/scheduler/utils.goo`, is the first.
+2. **First port. In progress.** Move `services/` to Goo one file at a time, still inside the kernel image. Two are done: the message queue, `services/scheduler/utils.goo`, and the ring buffer of the auditor, `kernel/ring_buffer.goo`. Goo has no volatile and no atomics, so code that an interrupt handler shares must stay in C until it has them.
 3. **User space.** Move the services out of the kernel, behind a real message protocol.
 4. **Simulation, then hardware.** Test that protocol under `--sim` with injected faults. After that, add hardware features and drivers.
 5. **The witness.** Extend the independent view of memory from the domain rules to tasks, capabilities, and channels. Then link the records into a hash chain.

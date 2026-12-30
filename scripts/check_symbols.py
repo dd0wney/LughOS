@@ -72,7 +72,7 @@ def check(nm, allow, obj):
     if refused:
         raise CheckError(f"{obj} needs symbols that {allow} does not permit: "
                          + ", ".join(refused))
-    print(f"{obj}: needs only {', '.join(sorted(needed)) or 'nothing'}")
+    print(f"{obj}: needs {', '.join(sorted(needed)) or 'no symbol'}")
 
 
 def main():

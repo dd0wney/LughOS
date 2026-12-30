@@ -46,6 +46,7 @@ if [ "${ARCH}" = "riscv" ]; then
         "Task caps tests: 3/3 passed"
         "Frame allocator tests: 3/3 passed"
         "Message queue tests: 4/4 passed"
+        "Ring buffer tests: 2/2 passed"
         "Message transport tests: 3/3 passed"
         "User pointer test 1 PASS"
     )

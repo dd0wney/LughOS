@@ -114,10 +114,10 @@ KERNEL_SRC = $(KERNEL_COMMON_SRC)
 
 SCHEDULER_SRC = services/scheduler/round_robin.c
 # Each .goo file has a .symbols file beside it: see scripts/check_symbols.py.
-GOO_SRC = services/scheduler/utils.goo
+GOO_SRC = services/scheduler/utils.goo kernel/ring_buffer.goo
 STORAGE_SRC = services/storage/storage.c services/storage/transactions.c
 UPDATE_SRC = services/update/update.c services/update/sandbox.c
-AUDITOR_SRC = services/auditor/exporter.c kernel/ring_buffer.c
+AUDITOR_SRC = services/auditor/exporter.c
 WORKFLOW_SRC = services/workflow/workflow.c
 X86_BOOT_SRC = kernel/arch/x86/boot_x86.S kernel/arch/x86/enter_user_mode.S \
                kernel/arch/x86/gdt_load.S kernel/arch/x86/isr_stubs.S \

@@ -1012,6 +1012,81 @@ static void test_message_queue(void) {
     log_message(LOG_INFO, "Message queue tests: %d/4 passed\n", pass);
 }
 
+/* ── test_ring_buffer ──────────────────────────────────────────────
+ * tests/host/test_ring.c has the thorough test, but only for the x86 object.
+ * This runs the object of each architecture. It borrows the ring of the
+ * auditor, because ARM has no room for a second one, and leaves it empty. */
+static void test_ring_buffer(void) {
+    log_message(LOG_INFO, "Testing ring buffer...\n");
+    int pass = 0;
+    message_t msg;
+    uint32_t i;
+
+    for (i = 0u; i < IPC_RING_CAPACITY && ring_len(&ipc_ring) > 0u; i++) {
+        auditor_tick();
+    }
+    if (ring_len(&ipc_ring) != 0u) {
+        log_message(LOG_ERROR, "Ring test 1 FAIL: the auditor did not drain the ring\n");
+        return;
+    }
+
+    /* Subtest 1: fill the ring across the end of the array, then drain it. */
+    {
+        const uint32_t full = IPC_RING_CAPACITY - 1u;
+        uint32_t stored = 0u;
+        uint32_t in_order = 0u;
+        int refused;
+        ring_init(&ipc_ring);
+        ipc_ring.head = ipc_ring.tail = 200u;
+        for (i = 0u; i < full; i++) {
+            make_queue_message(&msg, PRIORITY_LOW, i);
+            msg.payload[MAX_MSG_SIZE - 1] = (char)(i & 0x7Fu);
+            stored += (uint32_t)ring_push(&ipc_ring, &msg);
+        }
+        refused = ring_push(&ipc_ring, &msg);
+        for (i = 0u; i < full; i++) {
+            make_queue_message(&msg, PRIORITY_LOW, 9999u);
+            if (ring_pop(&ipc_ring, &msg) == 1 && msg.operation == i &&
+                msg.payload[MAX_MSG_SIZE - 1] == (char)(i & 0x7Fu)) {
+                in_order++;
+            }
+        }
+        if (stored == full && refused == 0 && ipc_ring.overflow == 1u &&
+            in_order == full && ring_pop(&ipc_ring, &msg) == 0) {
+            log_message(LOG_INFO,
+                "Ring test 1 PASS: %u messages in order across the end, next one refused\n",
+                full);
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Ring test 1 FAIL: stored=%u refused=%d overflow=%u in order=%u (expected %u, 0, 1, %u)\n",
+                stored, refused, ipc_ring.overflow, in_order, full, full);
+        }
+    }
+
+    /* Subtest 2: an index out of range is refused and reported. */
+    {
+        int rc = 0;
+        ring_init(&ipc_ring);
+        ipc_ring.head = IPC_RING_CAPACITY;
+        rc |= ring_push(&ipc_ring, &msg) | ring_pop(&ipc_ring, &msg);
+        ring_init(&ipc_ring);
+        ipc_ring.tail = UINT32_MAX;
+        rc |= ring_push(&ipc_ring, &msg) | ring_pop(&ipc_ring, &msg);
+        if (rc == 0 && ipc_ring.overflow == 1u) {
+            log_message(LOG_INFO, "Ring test 2 PASS: damaged index refused\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Ring test 2 FAIL: rc=%d overflow=%u (expected 0, 1)\n",
+                rc, ipc_ring.overflow);
+        }
+    }
+
+    ring_init(&ipc_ring);
+    log_message(LOG_INFO, "Ring buffer tests: %d/2 passed\n", pass);
+}
+
 /* ── Message transport tests ──────────────────────────────────────
  *
  * What ipc_send puts into a channel must come out of ipc_recv unchanged,
@@ -2441,6 +2516,7 @@ void kmain(void) {
     test_task_run();
     test_frame_allocator();
     test_message_queue();
+    test_ring_buffer();
     test_message_transport();
     test_user_pointers();
     test_mmu_protection();

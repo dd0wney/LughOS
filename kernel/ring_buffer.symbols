@@ -1,0 +1,3 @@
+# Every symbol that kernel/ring_buffer.goo can use: none. See
+# scripts/check_symbols.py. If a change needs a symbol, change the code and
+# not this list.

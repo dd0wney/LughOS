@@ -118,6 +118,51 @@ static void test_order_and_limits_from_every_slot(void) {
     check_guards();
 }
 
+/* A damaged index must not reach memory outside the array. The refused push
+ * counts as an overflow, because the auditor reports that count: a ring that
+ * only looked empty would hide the damage. */
+static void test_damaged_index_is_refused(void) {
+    static const uint32_t indexes[] = { SLOTS, SLOTS + 1u, 0x80000000u, UINT32_MAX };
+    for (size_t i = 0; i < 2u * sizeof(indexes) / sizeof(indexes[0]); i++) {
+        static ipc_ring_t before;
+        message_t msg = make(3u);
+        message_t out = make(77u);
+        message_t untouched = out;
+        reset(5u);
+        push_ok(1u);
+        if (i % 2u == 0u) ring.head = indexes[i / 2u];
+        else              ring.tail = indexes[i / 2u];
+        memcpy(&before, &ring, sizeof(before));
+
+        int rc = ring_pop(&ring, &out);
+        CHECK(rc == 0 && memcmp(&out, &untouched, sizeof(out)) == 0,
+              "head=%u tail=%u: pop rc=%d operation=%u",
+              before.head, before.tail, rc, out.operation);
+        CHECK(memcmp(&before, &ring, sizeof(before)) == 0, "pop changed the ring");
+
+        rc = ring_push(&ring, &msg);
+        CHECK(rc == 0 && ring.overflow == 1u, "head=%u tail=%u: push rc=%d overflow=%u",
+              before.head, before.tail, rc, ring.overflow);
+        before.overflow = 1u;
+        CHECK(memcmp(&before, &ring, sizeof(before)) == 0, "push changed the ring");
+        check_guards();
+    }
+}
+
+static void test_null_pointers_are_refused(void) {
+    message_t msg = make(1u);
+    reset(0u);
+    push_ok(2u);
+    ring_init(NULL);
+    int rc[] = { ring_push(NULL, &msg), ring_push(&ring, NULL),
+                 ring_pop(NULL, &msg), ring_pop(&ring, NULL), (int)ring_len(NULL) };
+    for (size_t i = 0; i < sizeof(rc) / sizeof(rc[0]); i++) {
+        CHECK(rc[i] == 0, "call %u: rc=%d", i, rc[i]);
+    }
+    CHECK(ring_len(&ring) == 1u && ring.overflow == 0u,
+          "length=%u overflow=%u", ring_len(&ring), ring.overflow);
+}
+
 static uint32_t rng_state;
 static uint32_t rng(uint32_t limit) {
     rng_state ^= rng_state << 13;
@@ -172,6 +217,8 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } tests[] = {
         { "init_empties_a_used_ring", test_init_empties_a_used_ring },
         { "order_and_limits_from_every_slot", test_order_and_limits_from_every_slot },
+        { "damaged_index_is_refused", test_damaged_index_is_refused },
+        { "null_pointers_are_refused", test_null_pointers_are_refused },
         { "random_runs_match_model", test_random_runs_match_model },
     };
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
