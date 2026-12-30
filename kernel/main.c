@@ -1022,6 +1022,8 @@ static void test_ring_buffer(void) {
     message_t msg;
     uint32_t i;
 
+    /* The first tick also reports a waiting overflow, which ring_init clears. */
+    auditor_tick();
     for (i = 0u; i < IPC_RING_CAPACITY && ring_len(&ipc_ring) > 0u; i++) {
         auditor_tick();
     }
@@ -1064,22 +1066,29 @@ static void test_ring_buffer(void) {
         }
     }
 
-    /* Subtest 2: an index out of range is refused and reported. */
+    /* Subtest 2: the auditor reports an index out of range as damage, not as an
+     * overflow, and the ring works again after that. */
     {
-        int rc = 0;
+        int refused = 1;
+        int works = 1;
         ring_init(&ipc_ring);
-        ipc_ring.head = IPC_RING_CAPACITY;
-        rc |= ring_push(&ipc_ring, &msg) | ring_pop(&ipc_ring, &msg);
-        ring_init(&ipc_ring);
-        ipc_ring.tail = UINT32_MAX;
-        rc |= ring_push(&ipc_ring, &msg) | ring_pop(&ipc_ring, &msg);
-        if (rc == 0 && ipc_ring.overflow == 1u) {
-            log_message(LOG_INFO, "Ring test 2 PASS: damaged index refused\n");
+        for (i = 0u; i < 2u; i++) {
+            if (i == 0u) ipc_ring.head = IPC_RING_CAPACITY;
+            else         ipc_ring.tail = UINT32_MAX;
+            refused &= ring_push(&ipc_ring, &msg) == 0 &&
+                       ring_pop(&ipc_ring, &msg) == 0 &&
+                       ipc_ring.overflow == 0u && ipc_ring.damage_drops == 1u;
+            auditor_tick();
+            works &= ring_push(&ipc_ring, &msg) == 1 &&
+                     ring_pop(&ipc_ring, &msg) == 1 &&
+                     ipc_ring.damage_drops == 0u;
+        }
+        if (refused && works) {
+            log_message(LOG_INFO, "Ring test 2 PASS: damaged index refused, then repaired\n");
             pass++;
         } else {
-            log_message(LOG_ERROR,
-                "Ring test 2 FAIL: rc=%d overflow=%u (expected 0, 1)\n",
-                rc, ipc_ring.overflow);
+            log_message(LOG_ERROR, "Ring test 2 FAIL: refused=%d works=%d (expected 1, 1)\n",
+                        refused, works);
         }
     }
 

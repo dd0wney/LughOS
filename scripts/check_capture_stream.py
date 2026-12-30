@@ -4,8 +4,8 @@
 A clean capture has the kernel_task backfill record and no staged record.
 The backfill is the TASK_CREATE that task_emit_kernel_create_event() emits
 first on each boot. Its presence shows the auditor path worked for this boot.
-A staged capture has a FAULT 0xDEAD0000, a FAULT 0xCAFE0000, and a
-DOMAIN_EDGE. These come from the self-test, not from real traffic.
+A staged capture has a FAULT 0xDEAD0000, a FAULT 0xCAFE0000, a DOMAIN_EDGE and
+a RING_DAMAGED. These come from the self-tests, not from real traffic.
 
 Usage:
     python3 scripts/check_capture_stream.py FILE --expect {clean,staged}
@@ -22,6 +22,7 @@ from read_telemetry import MAGIC, RECORD_SIZE, TASK_PARENT_NONE, parse_record  #
 REC_TASK_CREATE = 4
 REC_DOMAIN_EDGE = 8
 REC_FAULT = 9
+REC_RING_DAMAGED = 11
 
 DEAD_OP = 0xDEAD0000
 CAFE_OP = 0xCAFE0000
@@ -50,7 +51,8 @@ def load_records(path):
 # Every fingerprint the boot self-tests leave in the stream. A capture of the
 # test build must show all of them (the positive control); a capture of the
 # capture build must show none.
-STAGED_FINGERPRINTS = frozenset({"dead_fault", "cafe_fault", "domain_edge"})
+STAGED_FINGERPRINTS = frozenset(
+    {"dead_fault", "cafe_fault", "domain_edge", "ring_damaged"})
 
 
 def fingerprint(record):
@@ -63,7 +65,12 @@ def fingerprint(record):
     policy-load step exists yet, so an edge in a capture is either test
     pollution or a new policy source. Both must fail the clean check loudly
     rather than pass as an edge that happens to look real.
+
+    Any RING_DAMAGED counts too. Messages are missing from a stream with a real
+    one, so it is no training data.
     """
+    if record["type"] == REC_RING_DAMAGED:
+        return "ring_damaged"
     if record["type"] == REC_DOMAIN_EDGE:
         return "domain_edge"
     if record["type"] != REC_FAULT:

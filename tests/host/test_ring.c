@@ -85,9 +85,11 @@ static void test_init_empties_a_used_ring(void) {
     reset(9u);
     push_ok(1u);
     ring.overflow = 5u;
+    ring.damage_drops = 6u;
     ring_init(&ring);
-    CHECK(ring.head == 0u && ring.tail == 0u && ring.overflow == 0u,
-          "head=%u tail=%u overflow=%u", ring.head, ring.tail, ring.overflow);
+    CHECK(ring.head == 0u && ring.tail == 0u && ring.overflow == 0u &&
+          ring.damage_drops == 0u, "head=%u tail=%u overflow=%u damage_drops=%u",
+          ring.head, ring.tail, ring.overflow, ring.damage_drops);
     check_empty();
 }
 
@@ -111,16 +113,17 @@ static void test_order_and_limits_from_every_slot(void) {
         push_ok(FULL);          /* one pop makes room for one push */
         for (uint32_t i = 1; i <= FULL; i++) pop_ok(i);
         check_empty();
-        CHECK(ring.overflow == 3u, "start %u: overflow=%u", start, ring.overflow);
+        CHECK(ring.overflow == 3u && ring.damage_drops == 0u && !ring_damaged(&ring),
+              "start %u: a full ring gave overflow=%u damage_drops=%u",
+              start, ring.overflow, ring.damage_drops);
         CHECK(ring.head < SLOTS && ring.tail == ring.head,
               "start %u: head=%u tail=%u", start, ring.head, ring.tail);
     }
     check_guards();
 }
 
-/* A damaged index must not reach memory outside the array. The refused push
- * counts as an overflow, because the auditor reports that count: a ring that
- * only looked empty would hide the damage. */
+/* A damaged index must not reach memory outside the array. The refused push has
+ * its own count, so that the auditor can tell damage from a full ring. */
 static void test_damaged_index_is_refused(void) {
     static const uint32_t indexes[] = { SLOTS, SLOTS + 1u, 0x80000000u, UINT32_MAX };
     for (size_t i = 0; i < 2u * sizeof(indexes) / sizeof(indexes[0]); i++) {
@@ -130,6 +133,8 @@ static void test_damaged_index_is_refused(void) {
         message_t untouched = out;
         reset(5u);
         push_ok(1u);
+        ring.overflow = 4u;     /* from a full ring, before the damage */
+        CHECK(!ring_damaged(&ring), "a good ring reports damage");
         if (i % 2u == 0u) ring.head = indexes[i / 2u];
         else              ring.tail = indexes[i / 2u];
         memcpy(&before, &ring, sizeof(before));
@@ -140,10 +145,13 @@ static void test_damaged_index_is_refused(void) {
               before.head, before.tail, rc, out.operation);
         CHECK(memcmp(&before, &ring, sizeof(before)) == 0, "pop changed the ring");
 
+        CHECK(ring_damaged(&ring) == 1, "head=%u tail=%u: no damage reported",
+              before.head, before.tail);
         rc = ring_push(&ring, &msg);
-        CHECK(rc == 0 && ring.overflow == 1u, "head=%u tail=%u: push rc=%d overflow=%u",
-              before.head, before.tail, rc, ring.overflow);
-        before.overflow = 1u;
+        CHECK(rc == 0 && ring.overflow == 4u && ring.damage_drops == 1u,
+              "head=%u tail=%u: push rc=%d overflow=%u damage_drops=%u",
+              before.head, before.tail, rc, ring.overflow, ring.damage_drops);
+        before.damage_drops = 1u;
         CHECK(memcmp(&before, &ring, sizeof(before)) == 0, "push changed the ring");
         check_guards();
     }
@@ -155,7 +163,8 @@ static void test_null_pointers_are_refused(void) {
     push_ok(2u);
     ring_init(NULL);
     int rc[] = { ring_push(NULL, &msg), ring_push(&ring, NULL),
-                 ring_pop(NULL, &msg), ring_pop(&ring, NULL), (int)ring_len(NULL) };
+                 ring_pop(NULL, &msg), ring_pop(&ring, NULL), (int)ring_len(NULL),
+                 ring_damaged(NULL) };
     for (size_t i = 0; i < sizeof(rc) / sizeof(rc[0]); i++) {
         CHECK(rc[i] == 0, "call %u: rc=%d", i, rc[i]);
     }

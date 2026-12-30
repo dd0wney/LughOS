@@ -6,10 +6,9 @@
 //
 // NOT FOR INTERRUPTS. Goo has no volatile and no atomics, so the compiler can
 // move the write of head before the copy of the message. That is safe only
-// while ipc_send and auditor_tick run one after the other, as they do now: the
-// idle loop calls auditor_tick. Do not call these functions from an interrupt
-// handler, and not from code that an interrupt handler can stop, if the
-// handler uses the same ring.
+// while no call can interrupt another one, as now: the boot code, the idle loop
+// and the system call SYS_IPC_SEND use the ring, and a system call comes only
+// from user mode. Do not use the ring in a handler of a hardware interrupt.
 package ringbuffer
 
 const (
@@ -22,10 +21,11 @@ type message struct {
 }
 
 type ring struct {
-	head     uint32 // next write slot
-	tail     uint32 // next read slot
-	overflow uint32 // dropped messages since the last drain
-	buf      [capacity]message
+	head        uint32 // next write slot
+	tail        uint32 // next read slot
+	overflow    uint32 // messages refused by a full ring
+	damageDrops uint32 // messages refused by a damaged index
+	buf         [capacity]message
 }
 
 func ring_init(r *ring) {
@@ -35,19 +35,24 @@ func ring_init(r *ring) {
 	r.head = 0
 	r.tail = 0
 	r.overflow = 0
+	r.damageDrops = 0
 }
 
 // ring_push drops the newest message if the ring is full, and never blocks the
-// sender. It also drops the message if an index is damaged. Both cases count
-// as an overflow, which the auditor reports.
+// sender. It also drops the message if an index is damaged. Each case has its
+// own count, because the auditor must not report damage as normal load.
 func ring_push(r *ring, m *message) int32 {
 	if r == nil || m == nil {
 		return 0
 	}
 	head := r.head
 	tail := r.tail
+	if head >= capacity || tail >= capacity {
+		r.damageDrops++
+		return 0
+	}
 	next := (head + 1) % capacity
-	if head >= capacity || tail >= capacity || next == tail {
+	if next == tail {
 		r.overflow++
 		return 0
 	}
@@ -69,6 +74,17 @@ func ring_pop(r *ring, out *message) int32 {
 	*out = r.buf[tail]
 	r.tail = (tail + 1) % capacity
 	return 1
+}
+
+// ring_damaged tells the auditor that the ring needs a ring_init.
+func ring_damaged(r *ring) int32 {
+	if r == nil {
+		return 0
+	}
+	if r.head >= capacity || r.tail >= capacity {
+		return 1
+	}
+	return 0
 }
 
 func ring_len(r *ring) uint32 {
