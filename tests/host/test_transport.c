@@ -310,6 +310,25 @@ static void test_full_pair_stops_no_other_pair(void) {
     }
 }
 
+/* The highest priority comes first, and equal ones keep their order, whatever
+ * domain they come from. */
+static void test_urgent_messages_come_first(void) {
+    open_all_domains();
+    static const struct { uint32_t from, priority; } sent[] = {
+        { 5u, PRIORITY_LOW },    { 1u, PRIORITY_MEDIUM }, { 7u, PRIORITY_HIGH },
+        { 0u, PRIORITY_LOW },    { 2u, PRIORITY_HIGH },   { 6u, PRIORITY_MEDIUM },
+        { 5u, PRIORITY_HIGH },   { 1u, PRIORITY_LOW },    { 0u, PRIORITY_MEDIUM },
+    };
+    static const uint32_t order[] = { 2u, 4u, 6u, 1u, 5u, 8u, 0u, 3u, 7u };
+    for (uint32_t i = 0u; i < 9u; i++) {
+        CHECK(send_as(sent[i].from, sent[i].priority, to[3], i) == 0, "message %u", i);
+    }
+    for (uint32_t i = 0u; i < 9u; i++) {
+        uint32_t number = receive_number(in[3]);
+        CHECK(number == order[i], "read %u gave message %u, not %u", i, number, order[i]);
+    }
+}
+
 /* A task in a domain that does not exist has no places. */
 static void test_unknown_domain_has_no_places(void) {
     open_all_domains();
@@ -653,7 +672,8 @@ static void test_random_traffic_matches_model(void) {
         } else {
             uint32_t next = live;
             for (uint32_t i = 0u; i < live; i++) {
-                if (model[i].dst == dst && next == live) next = i;
+                if (model[i].dst == dst &&
+                    (next == live || model[i].priority < model[next].priority)) next = i;
             }
             uint32_t want = next == live ? NOTHING : model[next].number;
             uint32_t got = receive_number(in[dst]);
@@ -678,6 +698,7 @@ int main(void) {
     RUN(new_channel_does_not_get_an_old_answer);
     RUN(random_answers_go_to_the_right_client);
     RUN(full_pair_stops_no_other_pair);
+    RUN(urgent_messages_come_first);
     RUN(unknown_domain_has_no_places);
     RUN(each_inbox_gets_its_own_messages);
     RUN(closed_channel_leaves_no_messages);

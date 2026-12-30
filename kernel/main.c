@@ -1534,17 +1534,37 @@ static void test_message_limits(void) {
     {
         message_t out;
         int run = run_in_domain(2u, urgent_body);
-        int found = 0;
-        for (int i = 0; i < 7; i++) {
-            if (ipc_recv(service, &out, true) == 0 && out.priority == PRIORITY_HIGH &&
-                out.operation == OP_SCHEDULE) found++;
-        }
-        if (run == 0 && urgent_rc == 0 && found == 1) {
-            log_message(LOG_INFO, "Message limit test 2 PASS: the urgent message arrived\n");
+        int rc = ipc_recv(service, &out, true);
+        if (run == 0 && urgent_rc == 0 && rc == 0 && out.priority == PRIORITY_HIGH &&
+            out.operation == OP_SCHEDULE) {
+            log_message(LOG_INFO, "Message limit test 2 PASS: the urgent message came first\n");
             pass++;
         } else {
-            log_message(LOG_ERROR, "Message limit test 2 FAIL: run=%d send=%d found=%d\n",
-                        run, urgent_rc, found);
+            log_message(LOG_ERROR,
+                "Message limit test 2 FAIL: run=%d send=%d recv=%d priority=%u operation=0x%x\n",
+                run, urgent_rc, rc, out.priority, out.operation);
+        }
+        while (ipc_recv(service, &out, true) == 0) {}
+    }
+
+    /* Subtest 3: low, medium and high arrive as high, medium and low. */
+    {
+        message_t msg;
+        int rc = 0;
+        int in_order = 0;
+        for (uint32_t p = PRIORITY_LOW + 1u; p-- > PRIORITY_HIGH;) {
+            make_queue_message(&msg, p, OP_ADD_TASK);
+            rc |= ipc_send(service_out, &msg);
+        }
+        for (uint32_t p = PRIORITY_HIGH; p <= PRIORITY_LOW; p++) {
+            if (ipc_recv(service, &msg, true) == 0 && msg.priority == p) in_order++;
+        }
+        if (rc == 0 && in_order == 3) {
+            log_message(LOG_INFO, "Message limit test 3 PASS: high came before medium and low\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR, "Message limit test 3 FAIL: send=%d, %d of 3 in order\n",
+                        rc, in_order);
         }
     }
 
@@ -1552,7 +1572,7 @@ static void test_message_limits(void) {
     ipc_close_channel(service_out);
     for (int i = 0; i < FLOOD_INBOXES; i++) ipc_close_channel(inbox[i]);
     ipc_close_channel(flood_out);
-    log_message(LOG_INFO, "Message limit tests: %d/2 passed\n", pass);
+    log_message(LOG_INFO, "Message limit tests: %d/3 passed\n", pass);
 #endif
 }
 

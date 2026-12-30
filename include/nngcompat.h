@@ -79,6 +79,8 @@ void *nng_msg_body(const nng_msg_t *msg);
  * has a place. nng_send returns NNG_ENOMEM if no receiver at all had one. It
  * takes msg, unless it returns NNG_EINVAL. */
 int nng_send(nng_socket_t *sock, nng_msg_t *msg, uint32_t *full);
+/* Gives the message with the highest priority, and the oldest of those. It keeps
+ * its place until nng_msg_free. */
 int nng_recv(nng_socket_t *sock, nng_msg_t **msgp, int flags);
 
 /* ── SUB subscription management ─────────────────────────────── */

@@ -219,7 +219,10 @@ static int deliver_to_next(int from_id, const int *peers, int n,
     return NNG_ENOMEM;
 }
 
+/* The highest priority comes first, and equal ones keep their order. */
 static bool comes_before(const place_t *a, const place_t *b) {
+    if (a->msg.priority != b->msg.priority)
+        return a->msg.priority < b->msg.priority;     /* PRIORITY_HIGH is 0 */
     /* The difference is also correct after next_order starts again at 0. */
     return (int32_t)(a->order - b->order) < 0;
 }
