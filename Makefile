@@ -282,8 +282,13 @@ user_arm: $(ARM_USER_BIN) $(ARM_USER_OBJ)
 
 user_riscv: $(RISCV_USER_BIN) $(RISCV_USER_OBJ)
 
+# $(call check_private,ARCH,NM), before each link of a kernel.
+check_private = ./scripts/fix_toolchain_paths.sh python3 scripts/check_private_data.py \
+	--nm $(2) --owners "$(GOO_SRC:.goo=.$(1).o)" $^
+
 $(X86_BIN): $(X86_OBJS) $(X86_USER_OBJ)
 	@mkdir -p $(X86_OUT)
+	@$(call check_private,x86,i686-elf-nm)
 	$(X86_LD) $(X86_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built x86 kernel: $@"
 	@echo "Checking binary for security issues..."
@@ -291,6 +296,7 @@ $(X86_BIN): $(X86_OBJS) $(X86_USER_OBJ)
 
 $(ARM_BIN): $(ARM_OBJS) $(ARM_USER_OBJ)
 	@mkdir -p $(ARM_OUT)
+	@$(call check_private,arm,arm-none-eabi-nm)
 	$(ARM_LD) $(ARM_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built ARM kernel: $@"
 	@echo "Checking binary for security issues..."
@@ -300,16 +306,19 @@ $(ARM_BIN): $(ARM_OBJS) $(ARM_USER_OBJ)
 # force a relink. Order-only also keeps it ahead of the link under -j.
 $(X86_CAPTURE_BIN): $(X86_CAPTURE_OBJS) $(X86_USER_OBJ) | capture-guard
 	@mkdir -p $(X86_OUT)
+	@$(call check_private,x86,i686-elf-nm)
 	$(X86_LD) $(X86_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built x86 capture kernel: $@"
 
 $(ARM_CAPTURE_BIN): $(ARM_CAPTURE_OBJS) $(ARM_USER_OBJ) | capture-guard
 	@mkdir -p $(ARM_OUT)
+	@$(call check_private,arm,arm-none-eabi-nm)
 	$(ARM_LD) $(ARM_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built ARM capture kernel: $@"
 
 $(RISCV_BIN): $(RISCV_OBJS) $(RISCV_USER_OBJ)
 	@mkdir -p $(RISCV_OUT)
+	@$(call check_private,riscv,riscv64-linux-gnu-nm)
 	$(RISCV_LD) $(RISCV_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built RISC-V kernel: $@"
 	@echo "Checking binary for security issues..."
@@ -348,7 +357,7 @@ $(RISCV_BIN): $(RISCV_OBJS) $(RISCV_USER_OBJ)
 # removes a refused object, or the next make would find it and link it.
 .DELETE_ON_ERROR:
 
-GOO_DEPS = scripts/check_symbols.py build/goo.sha256
+GOO_DEPS = scripts/check_symbols.py scripts/check_private_data.py build/goo.sha256
 
 %.x86.o: %.goo %.symbols $(GOO_DEPS)
 	$(GOO) build --target i386-unknown-none-elf -O 2 -o $@ $<
@@ -469,6 +478,7 @@ HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains
 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
+	python3 scripts/test_check_private_data.py
 	@set -e; for test in $(HOST_TESTS); do echo "$$test"; ./$$test; done
 
 build/host/test_queue: services/scheduler/utils.x86.o

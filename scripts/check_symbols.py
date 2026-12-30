@@ -43,7 +43,7 @@ def read_allowed(path):
 
 
 def read_symbols(nm, obj):
-    """Return the names that obj needs and the global names that it defines."""
+    """Return the names that obj needs, and its global definitions as {name: kind}."""
     try:
         result = subprocess.run([nm, "-P", obj], capture_output=True, text=True,
                                 check=False)
@@ -52,13 +52,13 @@ def read_symbols(nm, obj):
     if result.returncode != 0:
         raise CheckError(f"{nm} failed on {obj}: {result.stderr.strip()}")
 
-    needed, defined = set(), set()
+    needed, defined = set(), {}
     for line in result.stdout.splitlines():
         name, kind = line.split()[:2]
         if kind in UNDEFINED:
             needed.add(name)
         elif kind.isupper():
-            defined.add(name)
+            defined[name] = kind
     return needed, defined
 
 
