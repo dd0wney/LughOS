@@ -41,7 +41,8 @@
 #define STACK_IRQ_TOP 0x0F0000
 #define STACK_ABT_TOP 0x0E0000
 #define STACK_UND_TOP 0x0D0000
-.global _stacks_start, _stacks_end
+.global _stacks_start, _stacks_end, _irq_stack_top
+.set _irq_stack_top, STACK_IRQ_TOP
 .set _stacks_start, STACK_UND_TOP - 0x10000
 .set _stacks_end, STACK_SVC_TOP
 

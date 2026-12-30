@@ -119,6 +119,13 @@ def cases(arch):
         # The heartbeats must follow the clock, and not the number of turns.
         "endless loop with yield": Case(
             "for (;;) syscall(SYS_YIELD, 0, 0, 0);", endless=True),
+        "endless loop": Case("for (;;) { }", endless=True),
+        # The new tasks have no code, so they must not take the turns.
+        "endless loop and a full task table": Case(
+            "static unsigned long long spec[16];\n"
+            "    for (int i = 0; i < 1100; i++)\n"
+            "        syscall(SYS_CREATE_TASK, (unsigned int)spec, 0, 0);\n"
+            "    for (;;) { }", endless=True),
         "fault in the kernel": Case(
             "syscall(SYS_YIELD, 0, 0, 0);",
             ("EXCEPTION 14 (Page Fault)", "cs=0x00000008", "cr2=0xfffffff0") if x86
@@ -130,13 +137,6 @@ def cases(arch):
         found[f"write {address}"] = Case(
             f"*(volatile unsigned int *){address} = 0x41414141u;", data_fault(address))
     if x86:
-        found["endless loop"] = Case("for (;;) { }", endless=True)
-        # The new tasks have no code, so they must not take the turns.
-        found["endless loop and a full task table"] = Case(
-            "static unsigned long long spec[16];\n"
-            "    for (int i = 0; i < 1100; i++)\n"
-            "        syscall(SYS_CREATE_TASK, (unsigned int)spec, 0, 0);\n"
-            "    for (;;) { }", endless=True)
         found["divide by zero"] = Case(
             '__asm__ volatile("xorl %%ecx, %%ecx; divl %%ecx" ::: "eax", "ecx", "edx");',
             illegal(0))

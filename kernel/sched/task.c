@@ -258,6 +258,9 @@ static void switch_to(task_t* next) {
 }
 
 bool task_checks = false;
+#if defined(__arm__)
+uint32_t arm_irq_stack_used(void);      /* exceptions.S */
+#endif
 
 static bool in_stack(uint32_t sp, uint32_t top) {
     return top != 0u && sp >= top - KERNEL_STACK_SIZE && sp < top;
@@ -292,6 +295,12 @@ const char* task_table_error(void) {
 static void check_tasks(void) {
     if (!task_checks) return;
     const char* error = task_table_error();
+#if defined(__arm__)
+    /* All tasks share this stack, so what one leaves there is lost space, or
+     * the next interrupt overwrites it. */
+    if (error == NULL && arm_irq_stack_used() != 0u)
+        error = "an interrupt left data on the shared stack";
+#endif
     if (error == NULL) return;
     log_message(LOG_FATAL, "PANIC: task table: %s\n", error);
     cpu_halt();

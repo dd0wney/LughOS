@@ -196,6 +196,8 @@ void kmain(void) {{
 TURN = ("kernel/sched/task.c", "#define TURN_TICKS 2u\n")
 TIMER = {
     "x86": ("kernel/main.c", "pit_init(100);", "pit_init(2000);"),
+    "arm": ("kernel/arch/arm/timer.c", "#define TIMER_LOAD_VAL 10000u",
+            "#define TIMER_LOAD_VAL 500u"),
 }
 NO_TIMER_SWITCH = ((*TURN, "#define TURN_TICKS UINT32_MAX\n"),)
 
@@ -212,25 +214,23 @@ class Run(NamedTuple):
 def runs(arch):
     """Return groups of runs. In each group, the first run has no switches, and
     all the others must give the same result."""
-    groups = {
+    # Many more switches, at many more different instructions.
+    fast = ((*TURN, "#define TURN_TICKS 1u\n"), TIMER[arch])
+    return {
         "yield": {
             "without a switch": Run(20000),
             "a switch in each round": Run(20000, switches=True),
             "a second program": Run(20000, switches=True, second=True,
                                     kernel_edits=SECOND_PROGRAM),
         },
-    }
-    if arch in TIMER:
-        # Many more switches, at many more different instructions.
-        fast = ((*TURN, "#define TURN_TICKS 1u\n"), TIMER[arch])
-        groups["timer"] = {
+        "timer": {
             "without a switch": Run(TIMER_ROUNDS, kernel_edits=NO_TIMER_SWITCH),
             "the normal timer": Run(TIMER_ROUNDS, min_heartbeats=1),
             "a fast timer": Run(TIMER_ROUNDS, kernel_edits=fast, min_heartbeats=10),
             "a second program": Run(TIMER_ROUNDS, second=True, min_heartbeats=10,
                                     kernel_edits=fast + SECOND_PROGRAM),
         }
-    return groups
+    }
 
 
 def calculate(arch, base, name, run):
