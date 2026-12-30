@@ -119,6 +119,14 @@ typedef void (*task_entry_fn)(void);
 void task_setup_initial_frame(task_t* t, task_entry_fn entry);
 void task_yield(void);
 
+/* What is wrong in the task table, or NULL: exactly one task runs, it is
+ * current_task, and each task that waits has its saved stack pointer in its own
+ * stack. A wrong switch breaks this at once, but a crash can come much later. */
+const char* task_table_error(void);
+/* Stop the system if a switch leaves the table wrong. Only the test build sets
+ * this, because each check reads the whole table. */
+extern bool task_checks;
+
 /* Run t from entry on its own kernel stack, and return 0 when it ended. The
  * caller waits, and only one task can run in this way at a time. Return -1 if
  * t cannot run. */

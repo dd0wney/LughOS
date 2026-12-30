@@ -2926,6 +2926,10 @@ void kmain(void) {
      * (-DLUGH_CAPTURE_BUILD) therefore runs none of them.
      * See docs/superpowers/specs/2026-12-15-capture-build-design.md */
 #ifndef LUGH_CAPTURE_BUILD
+#if !defined(__riscv)       /* it has no task switch yet */
+    task_checks = true;
+#endif
+
     // Run NNG tests
     test_nng();
     test_energy_grid_alert();

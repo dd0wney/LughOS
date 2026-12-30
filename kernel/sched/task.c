@@ -273,11 +273,52 @@ static void switch_to(task_t* next) {
 #endif
 }
 
+bool task_checks = false;
+
+static bool in_stack(uint32_t sp, uint32_t top) {
+    return top != 0u && sp >= top - KERNEL_STACK_SIZE && sp < top;
+}
+
+/* The kernel task runs on the boot stack, and not on one from the table. */
+static bool in_stack_of(const task_t* t, uint32_t sp) {
+    if (t != &tasks[0]) return in_stack(sp, t->kernel_stack_top);
+    const uint32_t first = (uint32_t)(uintptr_t)&kernel_stacks[0][0];
+    return sp != 0u && (sp < first || sp >= first + sizeof(kernel_stacks));
+}
+
+const char* task_table_error(void) {
+    if (current_task < &tasks[0] || current_task >= &tasks[task_count])
+        return "the current task is not in the table";
+    /* A task that ends still has the CPU until the next switch. */
+    if (current_task->state != (uint64_t)TASK_RUNNING &&
+        current_task->state != (uint64_t)TASK_TERMINATED)
+        return "the current task does not run";
+    if (!in_stack_of(current_task, (uint32_t)(uintptr_t)__builtin_frame_address(0)))
+        return "the CPU is on the stack of a different task";
+    for (uint32_t i = 0u; i < task_count; i++) {
+        const task_t* t = &tasks[i];
+        if (t == current_task) continue;
+        if (t->state == (uint64_t)TASK_RUNNING) return "more than one task runs";
+        if (t->state == (uint64_t)TASK_READY && !in_stack_of(t, t->saved_sp))
+            return "a ready task has no saved stack pointer in its own stack";
+    }
+    return NULL;
+}
+
+static void check_tasks(void) {
+    if (!task_checks) return;
+    const char* error = task_table_error();
+    if (error == NULL) return;
+    log_message(LOG_FATAL, "PANIC: task table: %s\n", error);
+    cpu_halt();
+}
+
 /* Cooperative yield: ask the scheduler for the next runnable task and
  * switch into it. No-op if the scheduler returns the same task or has
  * none runnable. */
 void task_yield(void) {
     if (current_task == NULL || rr_scheduler.schedule == NULL) return;
+    check_tasks();  /* the first run of a task does not come through the end */
     task_t* prev = current_task;
     uint32_t next_id = 0u;
     int rv = rr_scheduler.schedule(NULL, 0, &next_id);
@@ -292,6 +333,7 @@ void task_yield(void) {
         return;
     }
     switch_to(next);
+    check_tasks();
 }
 
 /* The task that waits in task_run, or NULL. */

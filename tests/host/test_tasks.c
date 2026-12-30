@@ -47,6 +47,7 @@ extern scheduler_ops_t rr_scheduler;
 extern task_t *current_task;
 
 static void start(void) {
+    task_checks = true;
     task_init();
     CHECK(rr_scheduler.init(NULL) == 0, "scheduler");
 }
@@ -87,9 +88,79 @@ static void test_task_without_code_gets_no_turn(void) {
     }
 }
 
+/* The check must find each kind of damage, or its silence means nothing. */
+static const char *error_with(uint32_t *field, uint32_t value) {
+    uint32_t old = *field;
+    *field = value;
+    const char *error = task_table_error();
+    *field = old;
+    CHECK(task_table_error() == NULL, "the table is damaged: %s", task_table_error());
+    return error;
+}
+
+static void check_finds_damage(void) {
+    task_t *self = current_task, *kernel = task_table(), *other = NULL, *blocked = NULL;
+    for (task_t *t = kernel + 1; t < kernel + task_table_count(); t++) {
+        if (t != self && t->state == TASK_READY) other = t;
+        if (t->state == TASK_BLOCKED) blocked = t;
+    }
+    CHECK(other != NULL && blocked != NULL, "the test needs both");
+    uint32_t top = other->kernel_stack_top;
+    CHECK(top - other->saved_sp <= 16384u, "the stack is not below %u", top);
+
+    const uint32_t wrong_stacks[] = { 0u, top, top + 4u, top - 16384u - 4u,
+                                      self->kernel_stack_top - 64u };
+    for (size_t i = 0u; i < sizeof(wrong_stacks) / sizeof(wrong_stacks[0]); i++) {
+        CHECK(error_with(&other->saved_sp, wrong_stacks[i]) != NULL, "stack %zu", i);
+    }
+    CHECK(error_with(&other->saved_sp, top - 16384u) == NULL, "the last word of a stack");
+    CHECK(error_with(&blocked->saved_sp, 1u) == NULL, "a blocked task needs no stack");
+    CHECK(error_with((uint32_t *)&other->state, TASK_RUNNING) != NULL, "two tasks run");
+    CHECK(error_with((uint32_t *)&blocked->state, TASK_READY) != NULL, "ready without code");
+    CHECK(error_with((uint32_t *)&self->state, TASK_READY) != NULL, "nobody runs");
+    CHECK(error_with((uint32_t *)&self->state, TASK_BLOCKED) != NULL, "a blocked task runs");
+
+    if (self != kernel) {
+        CHECK(error_with(&kernel->saved_sp, top - 64u) != NULL, "kernel task on a task stack");
+        CHECK(error_with(&kernel->saved_sp, 0u) != NULL, "kernel task without a stack");
+    }
+    current_task = other;       /* another task than the one that has the CPU */
+    self->state = TASK_READY;
+    other->state = TASK_RUNNING;
+    const char *error = task_table_error();
+    current_task = self;
+    self->state = TASK_RUNNING;
+    other->state = TASK_READY;
+    CHECK(error != NULL, "the wrong task has the CPU");
+    task_t outside = *self;
+    current_task = &outside;
+    error = task_table_error();
+    current_task = self;
+    CHECK(error != NULL, "the task is not in the table");
+    runs++;
+}
+
+static void check_in_task(void) {
+    check_finds_damage();
+    for (;;) task_yield();
+}
+
+static void test_check_finds_damage(void) {
+    start();
+    task_setup_initial_frame(new_task(), check_in_task);
+    task_setup_initial_frame(new_task(), check_in_task);
+    (void)new_task();
+    runs = 0u;
+    check_finds_damage();
+    for (int i = 0; i < 4; i++) task_yield();
+    check_finds_damage();
+    CHECK(runs == 4u, "%u checks", runs);
+}
+
 #define RUN(test) do { test_##test(); printf("PASS: %s\n", #test); } while (0)
 
 int main(void) {
     RUN(task_without_code_gets_no_turn);
+    RUN(check_finds_damage);
     return 0;
 }
