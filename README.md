@@ -21,7 +21,7 @@ LughOS is a secure microkernel operating system focused on critical infrastructu
 - **Runtime assertions**: Critical invariant checking per NASA Power of Ten rule 10
 - **Data integrity**: Checksum validation of messages and critical data structures
 - **Secure messaging**: NNG integration for secure message passing
-- **Cryptographic validation**: Message signing and verification for critical operations
+- **Update check**: SHA-256 digest of each update image, compared in constant time. It finds a changed image, but nothing here proves who made an image or a message
 - **Explicit padding**: Proper structure padding per SEI CERT DCL39-C
 - **Bounds checking**: Fixed loop bounds with explicit checks per NASA Power of Ten rule 2
 

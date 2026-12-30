@@ -1,5 +1,4 @@
 #include "nngcompat.h"
-#include "crypto.h"
 #include "hardware.h"
 #include "interrupt.h"
 
@@ -519,8 +518,6 @@ int nng_recv(nng_socket_t *sock, nng_msg_t **msgp, int flags) {
 
 /* ── Message validation ───────────────────────────────────────── */
 
-#define MSG_SIGNATURE_SIZE 32
-
 int validate_message(const message_t *msg) {
     if (!security_validate_memory_access((void *)msg, sizeof(message_t), false) ||
         !security_validate_memory_access((void *)msg->payload, MAX_MSG_SIZE, false)) {
@@ -540,13 +537,7 @@ int validate_message(const message_t *msg) {
                 log_message(LOG_WARNING, "Grid alert: missing GRID_FAULT indicator\n");
                 return 0;
             }
-            uint8_t signature[MSG_SIGNATURE_SIZE];
-            if (!crypto_sign(msg->payload, payload_len,
-                             signature, sizeof(signature))) {
-                log_message(LOG_ERROR, "Failed to sign grid alert\n");
-                return 0;
-            }
-            log_message(LOG_INFO, "Grid alert signature verified\n");
+            log_message(LOG_INFO, "Grid alert: text checked, sender not verified\n");
         }
     }
     return 1;

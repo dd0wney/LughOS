@@ -96,18 +96,36 @@ void cleanup_update_transaction(struct update_state *state);
  * steps. If any step fails, the engine reverses the completed steps in
  * the opposite order and every undo result is checked.
  *
+ * First it copies the image into kernel memory, and every step uses that copy.
+ * So the caller cannot change what is installed after the digest check. There
+ * is one copy: a second update is refused until the first one ends.
+ *
  * Takes the update_state rather than the bare update_tx so each step can
  * advance state->status as it runs. On return, status names the stage the
  * pipeline reached:
  *   UPDATE_STATUS_COMPLETE  every step committed
  *   UPDATE_STATUS_ROLLBACK  a step failed and every undo succeeded
- *   UPDATE_STATUS_ERROR     an undo also failed, or the workflow never
- *                           started; system state is uncertain
+ *   UPDATE_STATUS_ERROR     an undo also failed, and the system state is
+ *                           uncertain; or no step ran: image refused, another
+ *                           update not complete, or no free workflow slot
  *
  * @param state Update state; state->tx must be populated
  * @return 0 on success, -1 on failure
  */
 int apply_update(struct update_state *state);
+
+/**
+ * Check that an update image has the expected SHA-256 digest.
+ *
+ * This finds a changed image. It is not a signature: it does not say who made
+ * the image, because anyone can compute the digest of another one.
+ *
+ * @param image Update binary
+ * @param size Size of the image in bytes
+ * @param expected Expected digest of the image
+ * @return true if the image has that digest
+ */
+bool update_image_matches(const uint8_t *image, size_t size, const sha256_digest_t *expected);
 
 /**
  * Process IPC message for update command.
@@ -130,17 +148,5 @@ int process_update_ipc(uint32_t operation, const char *message);
  * @return 0 when the restore succeeded, -1 otherwise
  */
 int rollback_update(struct update_tx *tx);
-
-/**
- * Install an update after successful validation.
- *
- * Does NOT remove the checkpoint. The checkpoint is the only thing that
- * makes a rollback possible, so the caller discards it after the whole
- * workflow commits, never alongside the install.
- *
- * @param tx Update transaction to commit
- * @return 0 when the install succeeded, -1 otherwise
- */
-int commit_update(struct update_tx *tx);
 
 #endif /* UPDATE_H */

@@ -76,6 +76,12 @@ if [ -n "${abort}" ]; then
     fail "kernel aborted: ${abort}"
 fi
 
+# The kernel has no signatures, so no line can say anything true about one.
+# The first real signature must change this rule.
+while IFS= read -r line; do
+    fail "false claim: ${line}"
+done < <(grep -ai 'signature' "${LOG}")
+
 for line in "${REQUIRED_LINES[@]}"; do
     if ! grep -aqF -- "${line}" "${LOG}"; then
         fail "missing line: ${line}"

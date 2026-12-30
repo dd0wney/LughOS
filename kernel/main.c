@@ -215,7 +215,7 @@ static bool update_completes(const char *path, const uint8_t *image, size_t size
 /* A refused update must fail at the digest, and not only at some other step. */
 static bool digest_refuses_update(const char *path, const uint8_t *image, size_t size,
                                   const sha256_digest_t *digest) {
-    return !verify_signature(image, size, digest) &&
+    return !update_image_matches(image, size, digest) &&
            !update_completes(path, image, size, digest);
 }
 
@@ -2152,7 +2152,7 @@ static void test_memory_map(void) {
 
 /* ── Sandbox staging test (Phase 4 F5) ──────────────────────────────
  *
- * sandbox_apply used to map two magic addresses (0x900000, 0xA00000)
+ * The sandbox used to map two magic addresses (0x900000, 0xA00000)
  * through map_user_space and then memcpy into them. map_user_space
  * created no mapping and returned 0 anyway, so the copy took a section
  * translation fault:
@@ -2163,7 +2163,7 @@ static void test_sandbox_staging(void) {
     log_message(LOG_INFO, "Testing sandbox staging...\n");
     int pass = 0;
 
-    /* ── Subtest 1: a well-formed image stages without faulting ──── */
+    /* ── Subtest 1: a well-formed image is accepted ──────────────── */
     {
         static uint8_t img[512];
         size_t i;
@@ -2173,7 +2173,7 @@ static void test_sandbox_staging(void) {
         }
         if (sandbox_apply(img, sizeof(img))) {
             log_message(LOG_INFO,
-                "Sandbox test 1 PASS: 512-byte image staged, no fault\n");
+                "Sandbox test 1 PASS: 512-byte image has a valid format\n");
             pass++;
         } else {
             log_message(LOG_ERROR, "Sandbox test 1 FAIL: rejected a valid image\n");
@@ -2198,7 +2198,12 @@ static void test_sandbox_staging(void) {
     /* ── Subtest 3: an image too large for the staging area is
      *              rejected rather than overrunning it ───────────── */
     {
-        if (!sandbox_apply((const uint8_t *)"\x7F" "ELF", SANDBOX_STAGE_SIZE + 1u)) {
+        const sha256_digest_t digest = { { 0u } };
+        struct update_state st;
+        if (init_update_transaction(&st, UPDATE_TYPE_SERVICE, "/services/large.bin",
+                                    (const uint8_t *)"\x7F" "ELF",
+                                    SANDBOX_STAGE_SIZE + 1u, &digest) == 0 &&
+            execute_update(&st) != 0 && st.status == UPDATE_STATUS_ERROR) {
             log_message(LOG_INFO,
                 "Sandbox test 3 PASS: oversized image rejected (limit %u bytes)\n",
                 (unsigned int)SANDBOX_STAGE_SIZE);
@@ -2226,10 +2231,12 @@ static void test_sandbox_staging(void) {
 
 static int fake_ck_calls;      /* how many times the fake backend was asked */
 static int fake_ck_result;     /* what its create_checkpoint returns */
+static void (*fake_ck_action)(void);   /* runs in the middle of an update */
 
 static int fake_create_checkpoint(const char *src, const char *dst) {
     (void)src; (void)dst;
     fake_ck_calls++;
+    if (fake_ck_action != NULL) fake_ck_action();
     return fake_ck_result;
 }
 
@@ -2260,6 +2267,15 @@ static storage_ops_t fake_storage_ops = {
     .prepare_swap       = fake_prepare_swap,
     .finalize_swap      = fake_finalize_swap,
 };
+
+static uint8_t mid_update_image[256];
+static struct update_state mid_update_second;
+static int mid_update_second_result;
+
+static void mid_update_action(void) {
+    mid_update_image[200] ^= 1u;
+    mid_update_second_result = execute_update(&mid_update_second);
+}
 
 static void test_storage_backend(void) {
     log_message(LOG_INFO, "Testing storage backend seam...\n");
@@ -2336,7 +2352,51 @@ static void test_storage_backend(void) {
         }
     }
 
-    log_message(LOG_INFO, "Storage seam tests: %d/2 passed\n", pass);
+    /* ── Subtest 3: after an update starts, neither a change of the image nor
+     *    a second update has an effect on it. The checkpoint comes before the
+     *    digest check, so the update fails if that check reads the changed
+     *    image. tests/host/test_update.c tries this before and after each step. */
+    {
+        for (size_t i = 0u; i < sizeof(mid_update_image); i++) {
+            mid_update_image[i] = (uint8_t)i;
+        }
+        memcpy(mid_update_image, "\x7F" "ELF", 4u);
+
+        struct update_state st;
+        sha256_digest_t digest;
+        int rv = -1;
+        fake_ck_calls            = 0;
+        fake_ck_result           = 0;
+        fake_ck_action           = mid_update_action;
+        mid_update_second_result = 0;
+        storage_set_backend(&fake_storage_ops);
+        if (sha256(mid_update_image, sizeof(mid_update_image), &digest) &&
+            init_update_transaction(&mid_update_second, UPDATE_TYPE_SERVICE,
+                                    "/services/second.bin", mid_update_image,
+                                    sizeof(mid_update_image), &digest) == 0 &&
+            init_update_transaction(&st, UPDATE_TYPE_SERVICE,
+                                    "/services/seam_test.bin", mid_update_image,
+                                    sizeof(mid_update_image), &digest) == 0) {
+            rv = execute_update(&st);
+            cleanup_update_transaction(&st);
+            cleanup_update_transaction(&mid_update_second);
+        }
+        fake_ck_action = NULL;
+        storage_set_backend(&memory_storage_ops);
+
+        if (rv == 0 && fake_ck_calls == 1 && mid_update_second_result != 0 &&
+            mid_update_second.status == UPDATE_STATUS_ERROR) {
+            log_message(LOG_INFO,
+                "Storage seam test 3 PASS: changed image had no effect, second update refused\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Storage seam test 3 FAIL: rv=%d backend_calls=%d second rv=%d\n",
+                rv, fake_ck_calls, mid_update_second_result);
+        }
+    }
+
+    log_message(LOG_INFO, "Storage seam tests: %d/3 passed\n", pass);
 }
 
 /* ── Workflow engine test (Phase 4 F4) ──────────────────────────────
@@ -2652,9 +2712,6 @@ void kmain(void) {
     storage_init();
 
     frame_allocator_init(MM_FRAME_POOL_START, MM_FRAME_POOL_END);
-
-    // Initialize crypto subsystem (depends on memory and security)
-    crypto_init();
 
     // Initialize x86 interrupt subsystem: GDT → IDT → paging → PIC → PIT → enable IRQs
 #if defined(__i386__)

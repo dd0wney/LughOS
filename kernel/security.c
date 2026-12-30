@@ -9,7 +9,6 @@
 
 #include "lugh.h"
 #include "console.h"
-#include "crypto.h"
 #include "security.h" /* own prototypes — this file previously declared none */
 #include "memory.h"   /* MM_HEAP_START / MM_USER_LOAD_BASE — the shared memory map */
 
@@ -263,50 +262,5 @@ bool security_validate_memory_access(void* addr, size_t size, bool write) {
         }
     }
     
-    return true;
-}
-
-/**
- * Generate secure random data (for security operations)
- * 
- * @param buffer Buffer to fill with random data
- * @param size Size of data to generate
- * @return true on success
- */
-bool security_generate_random(void* buffer, size_t size) {
-    if (!buffer || size == 0) {
-        return false;
-    }
-    
-    // In a real implementation, this would use hardware RNG if available
-    // or a secure PRNG with proper seeding
-    
-    // Simple example implementation (NOT SECURE - replace with proper implementation)
-    uint8_t* buf = (uint8_t*)buffer;
-    static uint32_t next = 123456789;
-    
-    for (size_t i = 0; i < size; i++) {
-        next = next * 1103515245 + 12345;
-        buf[i] = (next >> 16) & 0xFF;
-    }
-    
-    return true;
-}
-
-bool verify_signature(const uint8_t *image, size_t size, const sha256_digest_t *expected) {
-    if (image == NULL || size == 0 || expected == NULL) {
-        log_message(LOG_ERROR, "Invalid parameters for update image check\n");
-        return false;
-    }
-    sha256_digest_t digest;
-    if (!sha256(image, size, &digest)) {
-        log_message(LOG_ERROR, "Update image refused: no digest\n");
-        return false;
-    }
-    if (!sha256_equal(&digest, expected)) {
-        log_message(LOG_ERROR, "Update image refused: wrong digest\n");
-        return false;
-    }
-    log_message(LOG_INFO, "Update image has the expected digest\n");
     return true;
 }

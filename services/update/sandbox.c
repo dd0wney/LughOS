@@ -18,8 +18,6 @@
 #define USER_EXEC  0x01
 #endif
 
-#define MAX_UPDATE_SIZE (1024 * 1024) /* 1MB; JPL Rule 25 */
-
 /**
  * Local memcpy implementation for kernel use
  */
@@ -43,78 +41,70 @@ static const char *k_strstr(const char *haystack, const char *needle) {
     return NULL;
 }
 
-/**
- * Apply an update in a sandbox environment for testing
- * 
- * Creates an isolated test environment to run the update
- * to check for faults or security issues before committing.
- * 
- * @param image Pointer to the update binary 
- * @param size Size of the update binary
- * @return true if the update behaved correctly in sandbox
- * 
- * Complies with:
- * - SEI CERT ERR33-C: Detect errors and handle appropriately
- * - JPL Rule 14: Check return values
- * - NASA Rule 1: Simple control flow
- */
-/* Static staging area. Bounded and zero-initialised in BSS, per NASA
- * Power of Ten rule 3.
+/* The only copy of the image that an update uses. The caller can change its own
+ * image at any time, so the bytes that the digest check reads must be the bytes
+ * that the install step gets. The size is part of that.
  *
- * This replaces two magic addresses, 0x900000 for code and 0xA00000 for
- * data. Neither was ever mapped. sandbox_apply asked map_user_space to
- * map them, map_user_space returned 0 without creating any mapping, and
- * the copy that followed took a section translation fault:
- *
- *     DABORT pc=0x000192BC va=0x00900000 dfsr=0x05
- *
- * The fault stayed hidden because reaching this function required the
- * update pipeline to pass its checkpoint step, which it never did.
- *
- * The buffer is ordinary kernel memory and nothing branches into it —
- * see the note on execution below. */
-static uint8_t sandbox_stage[SANDBOX_STAGE_SIZE];
+ * Bounded static storage, per NASA Power of Ten rule 3. It is kernel memory,
+ * and nothing branches into it. */
+static struct {
+    bool    in_use;
+    size_t  size;
+    uint8_t bytes[SANDBOX_STAGE_SIZE];
+} stage;
+
+/* Nothing here gives the CPU to another task between the test of in_use and its
+ * change, so they need no lock. */
+static bool stage_image(const uint8_t *image, size_t size) {
+    if (stage.in_use) {
+        log_message(LOG_ERROR, "Update refused: another update is not complete\n");
+        return false;
+    }
+    if (image == NULL || size == 0u || size > sizeof(stage.bytes)) {
+        log_message(LOG_ERROR, "Update refused: image has %u bytes, limit is %u\n",
+                    (unsigned int)size, (unsigned int)sizeof(stage.bytes));
+        return false;
+    }
+    if (!security_validate_memory_access((void *)image, size, false)) {
+        log_message(LOG_ERROR, "Update refused: the kernel must not read the image\n");
+        return false;
+    }
+    k_memcpy(stage.bytes, image, size);
+    stage.size = size;
+    stage.in_use = true;
+    return true;
+}
+
+bool update_image_matches(const uint8_t *image, size_t size, const sha256_digest_t *expected) {
+    if (image == NULL || size == 0u || expected == NULL) {
+        log_message(LOG_ERROR, "Invalid parameters for update image check\n");
+        return false;
+    }
+    sha256_digest_t digest;
+    if (!sha256(image, size, &digest)) {
+        log_message(LOG_ERROR, "Update image refused: no digest\n");
+        return false;
+    }
+    if (!sha256_equal(&digest, expected)) {
+        log_message(LOG_ERROR, "Update image refused: wrong digest\n");
+        return false;
+    }
+    log_message(LOG_INFO, "Update image has the expected digest\n");
+    return true;
+}
 
 bool sandbox_apply(const uint8_t *image, size_t size) {
-    if (image == NULL || size == 0) {
-        log_message(LOG_ERROR, "Invalid image for sandbox testing");
-        return false;
-    }
-
-    /* Reject rather than truncate. A truncated image would still pass the
-     * ELF check below and report a clean sandbox run for a binary that was
-     * never staged in full. */
-    if (size > sizeof(sandbox_stage)) {
-        log_message(LOG_ERROR,
-            "Image too large to stage: %u bytes, limit is %u",
-            (unsigned int)size, (unsigned int)sizeof(sandbox_stage));
-        return false;
-    }
-
-    log_message(LOG_INFO, "Staging update in sandbox environment");
-
-    /* Basic validation of the binary format before any copy. */
-    if (size < 64 || image[0] != 0x7F || image[1] != 'E' ||
+    if (image == NULL || size < 64u || image[0] != 0x7F || image[1] != 'E' ||
         image[2] != 'L' || image[3] != 'F') {
         log_message(LOG_ERROR, "Invalid binary format in sandbox");
         return false;
     }
 
-    k_memcpy(sandbox_stage, image, size);
-
-    /* Execution is NOT implemented, and the code no longer pretends
-     * otherwise. Running an untrusted binary under supervision needs
-     * syscall filtering, resource accounting and a fault boundary that
-     * returns control here — none of which LughOS has yet. Until then
-     * this function stages and format-checks, and the staging buffer
-     * stays kernel-only memory that nothing branches into.
-     *
-     * The previous version logged "Executing update in sandbox
-     * environment" and "Sandbox execution completed without errors"
-     * around a comment saying execution was simulated. */
-    log_message(LOG_INFO,
-        "Sandbox staging passed: %u bytes, format valid, not executed",
-        (unsigned int)size);
+    /* Execution is NOT implemented. Running an untrusted binary under
+     * supervision needs syscall filtering, resource accounting and a fault
+     * boundary that returns control here, and LughOS has none of them yet. */
+    log_message(LOG_INFO, "Sandbox check passed: %u bytes, format valid, not executed",
+                (unsigned int)size);
     return true;
 }
 
@@ -222,7 +212,7 @@ static int undo_remove_checkpoint(void *ctx) {
 static int step_verify(void *ctx) {
     struct update_state *st = (struct update_state *)ctx;
     st->status = UPDATE_STATUS_VERIFY;
-    if (!verify_signature(st->tx.image, st->tx.size, &st->tx.hash)) {
+    if (!update_image_matches(stage.bytes, stage.size, &st->tx.hash)) {
         return -1;
     }
     return 0;
@@ -231,7 +221,7 @@ static int step_verify(void *ctx) {
 static int step_sandbox(void *ctx) {
     struct update_state *st = (struct update_state *)ctx;
     st->status = UPDATE_STATUS_SANDBOX;
-    return sandbox_apply(st->tx.image, st->tx.size) ? 0 : -1;
+    return sandbox_apply(stage.bytes, stage.size) ? 0 : -1;
 }
 
 static int step_test(void *ctx) {
@@ -243,7 +233,7 @@ static int step_test(void *ctx) {
 static int step_install(void *ctx) {
     struct update_state *st = (struct update_state *)ctx;
     st->status = UPDATE_STATUS_COMMIT;
-    return install_update(st->tx.path, st->tx.image, st->tx.size);
+    return install_update(st->tx.path, stage.bytes, stage.size);
 }
 
 /* Undo for the install step. This is the call whose return value the old
@@ -275,16 +265,7 @@ static const workflow_step_t update_steps[] = {
 #define UPDATE_STEP_COUNT \
     ((uint32_t)(sizeof(update_steps) / sizeof(update_steps[0])))
 
-int apply_update(struct update_state *state) {
-    assert(state != NULL);                                  /* JPL Rule 16 */
-    assert(state->tx.path != NULL && state->tx.image != NULL);
-
-    if (state->tx.size > MAX_UPDATE_SIZE) {                 /* SEI CERT MEM35-C */
-        log_message(LOG_ERROR, "Update too large");
-        state->status = UPDATE_STATUS_ERROR;
-        return -1;
-    }
-
+static int run_update_steps(struct update_state *state) {
     workflow_t *wf = workflow_begin(update_steps, UPDATE_STEP_COUNT, state);
     if (wf == NULL) {
         log_message(LOG_ERROR, "No free workflow slot for update");
@@ -296,9 +277,7 @@ int apply_update(struct update_state *state) {
 
     if (rv == 0) {
         /* Discard the checkpoint only now. Until the workflow commits, the
-         * checkpoint is the only thing that makes a rollback possible — the
-         * old commit_update() removed it in the same breath as the install,
-         * which left the install with nothing to fall back to. */
+         * checkpoint is the only thing that makes a rollback possible. */
         storage_ops_t *ops = update_storage();
         if (ops != NULL) {
             (void)ops->remove_checkpoint(state->tx.checkpoint);
@@ -326,6 +305,21 @@ int apply_update(struct update_state *state) {
     return -1;
 }
 
+int apply_update(struct update_state *state) {
+    assert(state != NULL);                                  /* JPL Rule 16 */
+    assert(state->tx.path != NULL && state->tx.image != NULL);
+
+    if (!stage_image(state->tx.image, state->tx.size)) {
+        state->status = UPDATE_STATUS_ERROR;
+        return -1;
+    }
+    /* The steps return here on every path, also after a failed rollback, so an
+     * update can never keep the copy. */
+    int rv = run_update_steps(state);
+    stage.in_use = false;
+    return rv;
+}
+
 /* Retained for API compatibility. The workflow engine drives the undo
  * chain now, so nothing in the tree calls this on the normal path.
  *
@@ -341,19 +335,5 @@ int rollback_update(struct update_tx *tx) {
         return -1;
     }
     log_message(LOG_INFO, "Rolled back update");
-    return 0;
-}
-
-/* Retained for API compatibility. Deliberately does NOT remove the
- * checkpoint — see the ordering note in apply_update. */
-int commit_update(struct update_tx *tx) {
-    if (tx == NULL) {
-        return -1;
-    }
-    if (install_update(tx->path, tx->image, tx->size) != 0) {
-        log_message(LOG_ERROR, "Commit FAILED: install_update");
-        return -1;
-    }
-    log_message(LOG_INFO, "Committed update");
     return 0;
 }

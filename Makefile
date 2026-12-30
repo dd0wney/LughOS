@@ -474,7 +474,8 @@ security-check:
 # object of the x86 kernel, so it tests the code that the kernel runs. An
 # x86-64 Linux runs the i386 program directly.
 HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains \
-             build/host/test_frames build/host/test_sha256
+             build/host/test_frames build/host/test_sha256 \
+             build/host/test_update
 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
@@ -488,6 +489,8 @@ build/host/test_ring: kernel/ring_buffer.x86.o
 build/host/test_domains: kernel/security/domain_graph.x86.o
 build/host/test_frames: kernel/mm/frames.x86.o
 build/host/test_sha256: kernel/sha256.x86.o kernel/crypto.x86.o
+build/host/test_update: services/update/sandbox.x86.o services/workflow/workflow.x86.o \
+                        kernel/sha256.x86.o kernel/crypto.x86.o
 
 # FORCE, because nothing here tracks the headers. One build takes a second.
 build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE
