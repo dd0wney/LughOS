@@ -195,9 +195,7 @@ void arm_mmu_init(void) {
     }
     /* Sections 4–7 ([0x400000–0x800000)): user binary load area
      * (0x400000) and user stack (0x700000 grows down through 0x600000).
-     * User RW so syscall return + user execution work. The frame pool
-     * tail (0x500000–0x600000) physically overlaps user space, but no
-     * frame is currently allocated there — Phase 4 will repartition. */
+     * User RW so syscall return + user execution work. */
     for (i = 4u; i < 8u; i++) {
         l1_page_table[i] = SECTION_DESCRIPTOR(i * 0x100000u, AP_USER_RW);
     }

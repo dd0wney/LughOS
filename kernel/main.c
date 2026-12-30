@@ -826,7 +826,7 @@ void test_frame_allocator(void) {
     free_frame(f1);
     free_frame(f1);                /* double-free, should be ignored */
     free_frame(0xDEADBEE0u);       /* out of pool */
-    free_frame(0x00200001u);       /* misaligned */
+    free_frame(f3 + 1u);           /* misaligned, in a frame in use */
     if (frame_count_free() == saved_free + 1u) {
         log_message(LOG_INFO,
             "Frame test 3 PASS: defensive free correctly ignored bad inputs\n");
@@ -2441,6 +2441,13 @@ static void test_workflow(void) {
     log_message(LOG_INFO, "Workflow tests: %d/6 passed\n", pass);
 }
 #endif /* !LUGH_CAPTURE_BUILD */
+
+/* The linker scripts cannot read include/memory.h, and they check that the
+ * kernel ends below this address. */
+#define AS_TEXT(value) #value
+#define VALUE_AS_TEXT(macro) AS_TEXT(macro)
+__asm__(".global mm_frame_pool_start\n"
+        ".set mm_frame_pool_start, " VALUE_AS_TEXT(MM_FRAME_POOL_START) "\n");
 
 /**
  * @brief Initialize the kernel and its subsystems

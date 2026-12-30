@@ -49,7 +49,13 @@ SECTIONS {
         PROVIDE(_bss_end = .);
     }
 
+    /* The linker puts a section that this script does not name after the last
+     * section of the same kind. This empty one comes after all of them, so the
+     * end of the kernel includes them. */
+    .last : { . = .; }
+
     PROVIDE(_kernel_end = .);
+    ASSERT(. <= mm_frame_pool_start, "the kernel reaches into the frame pool")
 
     /* The compiler may produce other sections, put them in the proper place in
        in this file, if needed */

@@ -97,6 +97,29 @@ void  free_memory(void* ptr);
  */
 #define MM_FRAME_SIZE   4096u
 
+/* The frames lie between the kernel, with its stacks, and the next region of
+ * the map. The linker scripts check the end of the kernel against
+ * mm_frame_pool_start, which kernel/main.c gives them. */
+#if defined(__riscv)
+#define MM_FRAME_POOL_START 0x80200000u
+#define MM_FRAME_POOL_END   0x80400000u
+#else
+#define MM_FRAME_POOL_START 0x200000u
+#define MM_FRAME_POOL_END   0x400000u
+#endif
+#define MM_FRAME_POOL_FRAMES ((MM_FRAME_POOL_END - MM_FRAME_POOL_START) / MM_FRAME_SIZE)
+
+_Static_assert(MM_FRAME_POOL_START < MM_FRAME_POOL_END &&
+               MM_FRAME_POOL_START % MM_FRAME_SIZE == 0u &&
+               MM_FRAME_POOL_END % MM_FRAME_SIZE == 0u,
+               "the frame pool is empty, inverted or not in whole frames");
+_Static_assert(MM_FRAME_POOL_END <= MM_USER_LOAD_BASE ||
+               MM_FRAME_POOL_START >= MM_USER_REGION_END,
+               "the frame pool overlaps the user program region");
+_Static_assert(MM_FRAME_POOL_END <= MM_HEAP_START ||
+               MM_FRAME_POOL_START >= MM_HEAP_END,
+               "the frame pool overlaps the kernel heap");
+
 void     frame_allocator_init(void);
 uint32_t alloc_frame(void);
 void     free_frame(uint32_t phys_addr);

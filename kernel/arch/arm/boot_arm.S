@@ -35,11 +35,15 @@
 @   0xD0000–0xE0000  ABT stack
 @   0xE0000–0xF0000  IRQ stack
 @   0xF0000–0x100000 SVC stack (also pre-init stack; matches old code)
-@ The kernel binary loads at 0x10000 and ends well below 0xC0000.
+@ The kernel binary loads at 0x10000. linker_arm.ld checks that it ends below
+@ the stacks, and that the stacks end below the frame pool.
 #define STACK_SVC_TOP 0x100000
 #define STACK_IRQ_TOP 0x0F0000
 #define STACK_ABT_TOP 0x0E0000
 #define STACK_UND_TOP 0x0D0000
+.global _stacks_start, _stacks_end
+.set _stacks_start, STACK_UND_TOP - 0x10000
+.set _stacks_end, STACK_SVC_TOP
 
 _start:
     @ ── Stage 1: clear SCTLR.V so vectors live at 0x00000000 ──────
