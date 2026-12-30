@@ -1,8 +1,11 @@
-/* Host tests for the message queue in services/scheduler/utils.c.
+/* Host tests for the message queue in services/scheduler/utils.goo.
  *
  * The boot tests run the same functions inside the kernel. This covers what
  * a boot cannot: a checksum failure inside queue_push, a fault in every
  * single bit of a queued message, and long random runs against a model.
+ *
+ * It links the object that the x86 kernel links, with the small C runtime in
+ * tests/host/i386.
  *
  * Build and run: make host-test
  */
@@ -24,9 +27,11 @@ static priority_queue_t queue;
 
 /* ── The two kernel functions that the queue calls ────────────── */
 
+static int errors_logged;
+
 void log_message(log_level_t level, const char *format, ...) {
-    (void)level;
     (void)format;
+    if (level == LOG_ERROR) errors_logged++;
 }
 
 /* 0 = no fault. N = the Nth call from now returns a wrong value, as if
@@ -132,6 +137,54 @@ static void test_failed_push_leaves_no_message(void) {
     CHECK(faults > 0, "queue_push never calculated a checksum");
 }
 
+static void test_null_pointers_are_refused(void) {
+    message_t msg = make(PRIORITY_HIGH, 1u);
+    queue_init(&queue);
+    push_ok(PRIORITY_HIGH, 2u);
+    errors_logged = 0;
+    queue_init(NULL);
+    CHECK(errors_logged == 1, "init logged %d errors", errors_logged);
+    int rc[] = { queue_push(NULL, &msg), queue_push(&queue, NULL),
+                 queue_pop(NULL, &msg), queue_pop(&queue, NULL) };
+    for (size_t i = 0; i < sizeof(rc) / sizeof(rc[0]); i++) {
+        CHECK(rc[i] == -1, "call %zu: rc=%d", i, rc[i]);
+    }
+    CHECK(errors_logged == 5, "%d errors logged, expected 5", errors_logged);
+    CHECK(queue.count == 1, "count=%d", queue.count);
+}
+
+/* A popped message holds its old checksum, which must not go into the new. */
+static void test_popped_message_can_be_pushed_again(void) {
+    message_t msg;
+    queue_init(&queue);
+    push_ok(PRIORITY_LOW, 1u);
+    for (int turn = 0; turn < 3; turn++) {
+        int rc = queue_pop(&queue, &msg);
+        CHECK(rc == 0 && msg.checksum != 0u, "turn %d: pop rc=%d", turn, rc);
+        rc = queue_push(&queue, &msg);
+        CHECK(rc == 0, "turn %d: push rc=%d", turn, rc);
+    }
+}
+
+/* The count is an index into the queue, so a damaged one must not be used. */
+static void test_damaged_count_is_refused(void) {
+    static const int counts[] = { -1, INT32_MIN, MAX_QUEUE_SIZE + 1, INT32_MAX };
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        message_t msg = make(PRIORITY_HIGH, 2u);
+        message_t out = make(PRIORITY_LOW, 77u);
+        queue_init(&queue);
+        push_ok(PRIORITY_HIGH, 1u);
+        queue.count = counts[i];
+        int rc = queue_pop(&queue, &out);
+        CHECK(rc == -1 && queue.count == counts[i] && out.operation == 77u,
+              "pop with count %d: rc=%d count=%d operation=%u",
+              counts[i], rc, queue.count, out.operation);
+        rc = queue_push(&queue, &msg);
+        CHECK(rc == -1 && queue.count == counts[i],
+              "push with count %d: rc=%d count=%d", counts[i], rc, queue.count);
+    }
+}
+
 /* The model keeps no order. It searches for the message that must come next:
  * the lowest priority value, and the oldest one of these. */
 typedef struct { uint32_t priority; uint32_t operation; bool damaged; } entry_t;
@@ -223,9 +276,11 @@ int main(int argc, char **argv) {
         { "every_bit_fault_is_discarded", test_every_bit_fault_is_discarded },
         { "payload_without_terminator", test_payload_without_terminator },
         { "failed_push_leaves_no_message", test_failed_push_leaves_no_message },
+        { "null_pointers_are_refused", test_null_pointers_are_refused },
+        { "popped_message_can_be_pushed_again", test_popped_message_can_be_pushed_again },
+        { "damaged_count_is_refused", test_damaged_count_is_refused },
         { "random_runs_match_model", test_random_runs_match_model },
     };
-    setvbuf(stdout, NULL, _IONBF, 0);
     for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
         if (argc > 1 && strcmp(argv[1], tests[i].name) != 0) continue;
         tests[i].run();

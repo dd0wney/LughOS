@@ -841,7 +841,7 @@ void test_frame_allocator(void) {
 
 /* ── test_message_queue ────────────────────────────────────────────
  * Pins the behaviour of queue_init, queue_push and queue_pop
- * (services/scheduler/utils.c), so that a replacement of that file can be
+ * (services/scheduler/utils.goo), so that a replacement of that file can be
  * judged by the boot log. */
 
 /* Static because it is 147 KB: no stack or kernel allocator can hold it. */

@@ -138,6 +138,10 @@ jobs:
       - name: Add i686-elf toolchain to PATH
         run: echo "${{ github.workspace }}/i686-elf-tools-linux/bin" >> $GITHUB_PATH
 
+      # The services in *.goo need it. The script pins the release by hash.
+      - name: Install the pinned Goo compiler
+        run: ./scripts/fetch_goo.sh
+
       # ARCH goes through the environment rather than into the script text.
       # inputs.architectures comes from the caller, so a downstream project
       # controls the matrix values; interpolating them straight into a
@@ -160,6 +164,12 @@ jobs:
           case "$ARCH" in
             x86|arm) make "capture-$ARCH" ;;
           esac
+
+      # Links an object of the x86 kernel, so it needs the toolchain and runs
+      # here and not in the test job.
+      - name: Run host tests
+        if: inputs.run-tests && matrix.architecture == 'x86'
+        run: make host-test
 
       # run_tests.sh returns a meaningful status, so it is not wrapped in
       # `|| true` here. Discarding it would waste the only end-to-end gate
@@ -297,11 +307,6 @@ jobs:
             echo "${missing} architecture(s) produced no build artifact"
             exit 1
           fi
-
-      # gcc, because it and its sanitizer libraries are on every runner. The
-      # Makefile uses clang, so the two compilers both see this code.
-      - name: Run host tests
-        run: make host-test HOST_CC=gcc
 
       # The judge decides every boot below, so prove first that it rejects
       # partial, missing and aborted test groups.

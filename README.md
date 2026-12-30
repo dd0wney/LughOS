@@ -38,6 +38,16 @@ sudo dnf install -y gcc-arm-none-eabi binutils-arm-none-eabi qemu-system-x86 qem
 
 For x86 target development, you need an i686-elf cross-compiler. For instructions, visit: https://wiki.osdev.org/GCC_Cross-Compiler
 
+### Goo compiler
+
+The message queue is written in [Goo](https://github.com/goo-lang/goolang), so every build needs its compiler. This installs the pinned release in `.toolchain/` and checks its hash:
+
+```bash
+scripts/fetch_goo.sh
+```
+
+To use another Goo compiler, set `GOO`, for example `make x86 GOO=/path/to/goo`.
+
 ### Building
 
 Build for x86 platform:

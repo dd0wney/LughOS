@@ -1,0 +1,122 @@
+// The priority queue for messages. include/lugh.h declares the types and the
+// functions for C, and the boot tests in kernel/main.c check that both sides
+// agree on the layout.
+//
+// utils.symbols lists every symbol that this object can use. The list has no
+// allocator and no failure hook, so a build proves that this code never
+// allocates and never panics. For that proof the compiler must see that each
+// index is in range: read queue.count once, check it, and use the copy.
+package scheduler
+
+const (
+	maxQueueSize = 1024 // MAX_QUEUE_SIZE
+	maxMsgSize   = 128  // MAX_MSG_SIZE
+	messageSize  = 16 + maxMsgSize
+
+	logWarning = 2 // LOG_WARNING
+	logError   = 3 // LOG_ERROR
+)
+
+type message struct {
+	priority  uint32
+	operation uint32
+	checksum  uint32
+	padding   uint32
+	payload   [maxMsgSize]uint8
+}
+
+type priorityQueue struct {
+	messages [maxQueueSize]message
+	count    int32
+}
+
+extern "C" func calculate_checksum(data *message, n size_t) uint32
+extern "C" func log_message(level int32, format string, args ...any)
+
+// The helpers are methods because a function that C can call becomes a global
+// symbol of the kernel.
+
+// intact compares the message at index with its checksum, which covers the
+// whole message and not only the text of the payload. The checksum field
+// counts as 0, and it has its old value again at the end. A copy would be
+// cleaner, but a local whose address goes to C needs the heap.
+func (q *priorityQueue) intact(index int32) bool {
+	stored := q.messages[index].checksum
+	q.messages[index].checksum = 0
+	sum := calculate_checksum(&q.messages[index], messageSize)
+	q.messages[index].checksum = stored
+	return sum == stored
+}
+
+// remove closes the gap at index. count is the checked number of messages,
+// and the second limit repeats that check for the compiler.
+func (q *priorityQueue) remove(index int32, count int32) {
+	for i := index; i < count-1 && i < maxQueueSize-1; i++ {
+		q.messages[i] = q.messages[i+1]
+	}
+	q.count = count - 1
+}
+
+func queue_init(queue *priorityQueue) {
+	if queue == nil {
+		log_message(logError, "Security violation: NULL pointer in queue_init\n")
+		return
+	}
+	queue.count = 0
+}
+
+func queue_push(queue *priorityQueue, msg *message) int32 {
+	if queue == nil || msg == nil {
+		log_message(logError, "Security violation: NULL pointer in queue_push\n")
+		return -1
+	}
+	count := queue.count
+	if count < 0 || count >= maxQueueSize {
+		log_message(logWarning, "Queue overflow prevented: %d items\n", count)
+		return -1
+	}
+	msg.checksum = 0
+	msg.checksum = calculate_checksum(msg, messageSize)
+
+	i := count
+	for i > 0 && queue.messages[i-1].priority > msg.priority {
+		queue.messages[i] = queue.messages[i-1]
+		i--
+	}
+	queue.messages[i] = *msg
+	queue.count = count + 1
+
+	// Check the stored copy, not the message of the caller.
+	if !queue.intact(i) {
+		log_message(logError, "Message checksum failed after insertion, message removed\n")
+		queue.remove(i, count+1)
+		return -2
+	}
+	return 0
+}
+
+func queue_pop(queue *priorityQueue, msg *message) int32 {
+	if queue == nil || msg == nil {
+		log_message(logError, "Security violation: NULL pointer in queue_pop\n")
+		return -1
+	}
+	count := queue.count
+	if count == 0 {
+		return -1
+	}
+	if count < 0 || count > maxQueueSize {
+		log_message(logError, "Queue count is damaged: %d items\n", count)
+		return -1
+	}
+	result := int32(0)
+	if queue.intact(0) {
+		*msg = queue.messages[0]
+	} else {
+		// Still removed below: a damaged head left in place would fail every
+		// later pop and block all the messages behind it.
+		log_message(logError, "Message checksum failed during retrieval, message discarded\n")
+		result = -2
+	}
+	queue.remove(0, count)
+	return result
+}

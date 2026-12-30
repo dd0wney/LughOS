@@ -1,0 +1,8 @@
+# Every symbol that services/scheduler/utils.goo can use. The build fails if
+# the object needs another one: see scripts/check_symbols.py.
+#
+# There is no goo_alloc here, so the queue never allocates. There is no
+# goo_panic, goo_bounds_fail or goo_nil_deref_fail, so it never panics. If a
+# change needs one of them, change the code and not this list.
+calculate_checksum
+log_message
