@@ -744,8 +744,11 @@ void test_task_lifecycle(void) {
         log_message(LOG_ERROR, "test_task_lifecycle: task_find failed\n");
         return;
     }
-    task_setup_initial_frame(t_a, test_task_lifecycle_body_a);
-    task_setup_initial_frame(t_b, test_task_lifecycle_body_b);
+    if (task_start(t_a, test_task_lifecycle_body_a) != 0 ||
+        task_start(t_b, test_task_lifecycle_body_b) != 0) {
+        log_message(LOG_ERROR, "test_task_lifecycle: task_start failed\n");
+        return;
+    }
 
     log_message(LOG_INFO, "test_task_lifecycle: yielding to children...\n");
     task_yield();
@@ -2989,6 +2992,7 @@ void kmain(void) {
     // For now, we'll just hardcode a test address
     uint32_t user_eip = 0x400000; // Entry point from linker script
     uint32_t user_esp = 0x700000; // Stack position
+    task_t* program = NULL;       // the user program until it ended
     
     // Check if we have a user program to load (would come from initrd or filesystem)
     // Using the symbols created by objcopy
@@ -3022,13 +3026,12 @@ void kmain(void) {
         if (load_user_program(binary_start, size, &user_eip, &user_esp) == 0) {
             log_message(LOG_INFO, "User program loaded: eip=0x%x, esp=0x%x\n", (unsigned int)user_eip, (unsigned int)user_esp);
             log_message(LOG_INFO, "User program loaded, switching to user mode\n");
-            // Run the table-resident copy, which the scheduler and the IPC
-            // paths see too. This returns when the program ended.
-            if (user_run(task_find(user_init_task.task_id), user_eip, user_esp) == 0) {
-                log_message(LOG_INFO, "User task %u ended, the kernel continues\n",
-                            user_init_task.task_id);
-            } else {
-                log_message(LOG_ERROR, "Failed to run the user program\n");
+            // The table-resident copy, which the scheduler and the IPC paths
+            // see too. It gets its first turn from the main loop.
+            program = task_find(user_init_task.task_id);
+            if (user_start(program, user_eip, user_esp) != 0) {
+                log_message(LOG_ERROR, "Failed to start the user program\n");
+                program = NULL;
             }
         } else {
             log_message(LOG_ERROR, "Failed to load user program\n");
@@ -3037,11 +3040,15 @@ void kmain(void) {
     
     log_message(LOG_INFO, "Entering kernel main loop\n");
     
-    // Simple microkernel main loop - for now, just idle
+    // The kernel task is one of the tasks: it does its own work, and then the
+    // others get their turns. The CPU sleeps only if none of them is ready.
     while (1) {
-        // Process any pending events
         process_events();
-        // Idle the CPU to conserve power
-        cpu_idle();
+        if (program != NULL && program->state == (uint64_t)TASK_TERMINATED) {
+            log_message(LOG_INFO, "User task %u ended, the kernel continues\n",
+                        program->task_id);
+            program = NULL;
+        }
+        if (!task_yield()) cpu_idle();
     }
 }

@@ -188,6 +188,13 @@ jobs:
           ARCH: ${{ matrix.architecture }}
         run: python3 scripts/test_user_isolation.py "$ARCH"
 
+      # Also builds kernels.
+      - name: Test that a task switch changes nothing in a user program
+        if: inputs.run-tests && matrix.architecture != 'riscv'
+        env:
+          ARCH: ${{ matrix.architecture }}
+        run: python3 scripts/test_task_switch.py "$ARCH"
+
       # Builds a kernel too, on arm.
       - name: Test that a stuck serial port does not stop the kernel
         if: inputs.run-tests && matrix.architecture != 'riscv'

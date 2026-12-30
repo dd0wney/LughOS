@@ -10,8 +10,6 @@
 extern int user_bootstrap_channel;
 int ipc_send(int channel_id, message_t *msg);
 
-extern scheduler_ops_t rr_scheduler;
-
 
 /**
  * System call handler for LughOS
@@ -29,12 +27,7 @@ extern scheduler_ops_t rr_scheduler;
  * - NASA Rule 1: Simple control flow
  */
 void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) {
-    /* Snapshot current_task at handler entry. Once Phase 3 A4 lands real
-     * preemption, a PIT/SP804 tick can change current_task mid-handler.
-     * Reading once into a local makes the handler's view of "who is
-     * calling this syscall" stable for the duration of the call. */
     task_t* caller = current_task;
-    (void)caller; /* used by SYS_EXIT / SYS_CREATE_TASK / SYS_YIELD below */
     switch (num) {
         case SYS_WRITE:
             // Console write system call
@@ -95,9 +88,7 @@ void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) 
             }
             /* Drain the auditor ring so the MSG record we just pushed
              * reaches UART1 promptly. Without this, user IPC traffic
-             * sits in the ring until the program ends and the kernel
-             * idle loop runs. Track A's preemptive scheduler will
-             * drain on every tick; until then, drain inline. */
+             * sits in the ring until the main loop gets its turn. */
             auditor_tick();
             break;
         }
@@ -136,24 +127,7 @@ void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) 
         }
 
         case SYS_YIELD:
-            /* Voluntary deschedule. Mark caller READY, invoke the
-             * scheduler to pick the next runnable task. Without A4's
-             * context switch the schedule decision isn't actuated —
-             * the same task resumes — but the state transition is
-             * structurally correct and observable in telemetry. */
-            (void)arg1; (void)arg2; (void)arg3;
-            if (caller != NULL && caller->state == (uint64_t)TASK_RUNNING) {
-                caller->state = TASK_READY;
-            }
-            if (rr_scheduler.schedule) {
-                uint32_t next_id = 0;
-                int rv = rr_scheduler.schedule(NULL, 0, &next_id);
-                if (rv == 0) {
-                    log_message(LOG_DEBUG,
-                        "SYS_YIELD: caller=%u -> next=%u",
-                        (caller != NULL) ? caller->task_id : 0u, next_id);
-                }
-            }
+            (void)task_yield();
             break;
 
         default:

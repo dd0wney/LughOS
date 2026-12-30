@@ -32,7 +32,13 @@ void auditor_task_create(uint32_t id, uint32_t parent, uint32_t caps, uint32_t d
                          int priority, uint32_t stack) {
     (void)id; (void)parent; (void)caps; (void)domain; (void)priority; (void)stack;
 }
-void auditor_task_exit(uint32_t id, int code) { (void)id; (void)code; }
+static uint32_t exits, last_exit;
+static int last_code;
+void auditor_task_exit(uint32_t id, int code) {
+    exits++;
+    last_exit = id;
+    last_code = code;
+}
 
 /* The CPU takes this stack at the next interrupt from user code, so a wrong one
  * destroys the data of a different task. */
@@ -78,7 +84,7 @@ static void test_task_without_code_gets_no_turn(void) {
         start();
         for (uint32_t i = 0u; i < without; i++) (void)new_task();
         task_t *t = new_task();
-        task_setup_initial_frame(t, count_runs);
+        CHECK(task_start(t, count_runs) == 0, "start");
         for (uint32_t i = without; i < 1000u; i++) (void)new_task();
         runs = 0u;
         for (uint32_t turn = 1u; turn <= 50u; turn++) {
@@ -140,6 +146,117 @@ static void check_finds_damage(void) {
     runs++;
 }
 
+/* ── Tasks that start and end ─────────────────────────────────── */
+
+static void end_at_once(void) { task_end_current(7); }
+
+/* The kernel task must get the CPU back from a task that ends, and it must know
+ * when there is nothing to do, so that it can sleep. */
+static void test_kernel_task_continues(void) {
+    start();
+    CHECK(!task_yield(), "a switch, but there is only one task");
+    task_t *t = new_task();
+    CHECK(!task_yield(), "a switch to a task without code");
+    exits = 0u;
+    CHECK(task_start(t, end_at_once) == 0 && t->state == TASK_READY && exits == 0u,
+          "a task that starts must wait for its turn");
+    CHECK(task_yield(), "no switch");
+    CHECK(exits == 1u && last_exit == t->task_id && last_code == 7, "%u records", exits);
+    CHECK(t->state == TASK_TERMINATED && current_task == task_table(), "the end");
+    CHECK(!task_yield(), "a switch to a task that ended");
+}
+
+static int start_error;
+static void start_kernel_task(void) {
+    start_error = task_start(task_table(), end_at_once);
+    task_end_current(0);
+}
+
+static void test_only_a_waiting_task_can_start(void) {
+    start();
+    task_t *t = new_task(), *last = NULL;
+    CHECK(task_start(NULL, end_at_once) == -1 && task_start(t, NULL) == -1, "NULL");
+    CHECK(task_start(current_task, end_at_once) == -1, "the task that runs");
+    CHECK(task_start(t, end_at_once) == 0 && task_start(t, end_at_once) == -1, "twice");
+    for (uint32_t i = 2u; i <= STACKS; i++) last = new_task();
+    CHECK(task_start(last, end_at_once) == -1, "a task without a stack");
+    start_error = 0;
+    CHECK(task_run(t, start_kernel_task) == -1, "a task that waits for its first turn");
+    while (task_yield()) {}
+    CHECK(task_run(t, start_kernel_task) == 0 && start_error == -1, "the kernel task");
+}
+
+/* Random tasks start, give the CPU back and end. The model knows the order of
+ * the turns: the scheduler goes through the table. */
+enum { ENDED, WITHOUT_CODE, WAITS };
+static uint32_t turn_of, turns_of[STACKS];
+static bool end_now;
+
+static void take_turns(void) {
+    const volatile uint32_t slot = (uint32_t)(current_task - task_table());
+    const volatile uint32_t before = turns_of[slot];
+    volatile uint32_t mine = 0u;
+    for (;;) {
+        turn_of = slot;
+        turns_of[slot]++;
+        mine++;
+        CHECK(turns_of[slot] - before == mine, "the stack of task %u changed", slot);
+        CHECK(interrupt_stack == current_task->kernel_stack_top, "wrong interrupt stack");
+        if (end_now) task_end_current((int)slot);
+        CHECK(task_yield(), "the kernel task is always ready");
+    }
+}
+
+static uint32_t random_state = 1u;
+static uint32_t random_below(uint32_t n) {
+    random_state ^= random_state << 13;
+    random_state ^= random_state >> 17;
+    random_state ^= random_state << 5;
+    return random_state % n;
+}
+
+static void test_random_tasks_take_their_turns(void) {
+    uint32_t turns = 0u, ends = 0u;
+    for (uint32_t run = 0u; run < 200u; run++) {
+        start();
+        int model[STACKS] = { WAITS };          /* the kernel task */
+        for (uint32_t i = 1u; i < STACKS; i++) {
+            (void)new_task();
+            model[i] = WITHOUT_CODE;
+        }
+        uint32_t running = 0u;
+        for (uint32_t step = 0u; step < 500u; step++) {
+            uint32_t slot = 1u + random_below(STACKS - 1u);
+            if (random_below(3u) == 0u) {
+                int rc = task_start(&task_table()[slot], take_turns);
+                CHECK((rc == 0) == (model[slot] != WAITS), "start of %u: %d", slot, rc);
+                model[slot] = WAITS;
+                continue;
+            }
+            /* Until the kernel task has the CPU again. Each task that waits must
+             * get exactly one turn, in the order of the table. */
+            uint32_t before[STACKS], expected = 0u;
+            memcpy(before, turns_of, sizeof(before));
+            end_now = random_below(4u) == 0u;
+            for (uint32_t i = 1u; i < STACKS; i++) if (model[i] == WAITS) expected++;
+            exits = 0u;
+            CHECK(task_yield() == (expected != 0u), "switch with %u tasks", expected);
+            for (uint32_t i = 1u; i < STACKS; i++) {
+                CHECK(turns_of[i] - before[i] == (model[i] == WAITS ? 1u : 0u),
+                      "task %u: %u turns", i, turns_of[i] - before[i]);
+                if (model[i] == WAITS) running = i;
+                if (model[i] == WAITS && end_now) model[i] = ENDED;
+            }
+            CHECK(expected == 0u || turn_of == running, "the last turn: %u, not %u", turn_of,
+                  running);
+            CHECK(exits == (end_now ? expected : 0u), "%u ends", exits);
+            turns += expected;
+            ends += exits;
+        }
+    }
+    printf("  %u turns, %u tasks ended\n", turns, ends);
+}
+
 static void check_in_task(void) {
     check_finds_damage();
     for (;;) task_yield();
@@ -147,8 +264,8 @@ static void check_in_task(void) {
 
 static void test_check_finds_damage(void) {
     start();
-    task_setup_initial_frame(new_task(), check_in_task);
-    task_setup_initial_frame(new_task(), check_in_task);
+    CHECK(task_start(new_task(), check_in_task) == 0, "start");
+    CHECK(task_start(new_task(), check_in_task) == 0, "start");
     (void)new_task();
     runs = 0u;
     check_finds_damage();
@@ -162,5 +279,8 @@ static void test_check_finds_damage(void) {
 int main(void) {
     RUN(task_without_code_gets_no_turn);
     RUN(check_finds_damage);
+    RUN(kernel_task_continues);
+    RUN(only_a_waiting_task_can_start);
+    RUN(random_tasks_take_their_turns);
     return 0;
 }

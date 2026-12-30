@@ -4,7 +4,7 @@
 Run from the repo root, with the toolchain of the architecture installed:
     python3 scripts/test_user_isolation.py x86
 Exit 0 = the CPU stopped every attempt, and the kernel ended the program and
-continued. The limit for one boot is LUGHOS_TEST_TIMEOUT seconds (default 60).
+continued. It also continued beside each program that never ends. The limit for one boot is LUGHOS_TEST_TIMEOUT seconds (default 60).
 
 A kernel with a hostile user program is built in a temporary copy of the tree,
 once for each program, because a kernel starts only one.
@@ -48,6 +48,7 @@ HEARTBEAT_TICKS = 100
 PROGRAM = """\
 #include "../lib/user.h"
 #define SYS_CREATE_TASK 4
+#define SYS_YIELD 5
 int main(void) {
     print("hostile: before\\n");
     %s
@@ -67,8 +68,9 @@ class Case(NamedTuple):
     """A program, and what the report of its fault holds (None = no fault)."""
     body: str
     report: tuple = None
-    kernel_edit: tuple = None
+    kernel_edit: tuple = None   # the kernel then has a fault of its own, and stops
     min_ticks: int = 0      # the clock must run while the program runs
+    endless: bool = False   # the program never ends, and the kernel runs beside it
 
 
 def cases(arch):
@@ -111,8 +113,11 @@ def cases(arch):
             "    for (int i = 0; i < 1100; i++)\n"
             "        syscall(SYS_CREATE_TASK, (unsigned int)spec, 0, 0);\n"
             f"    {undefined}", illegal(6)),
+        # The heartbeats must follow the clock, and not the number of turns.
+        "endless loop with yield": Case(
+            "for (;;) syscall(SYS_YIELD, 0, 0, 0);", endless=True),
         "fault in the kernel": Case(
-            "syscall(5, 0, 0, 0);",
+            "syscall(SYS_YIELD, 0, 0, 0);",
             ("EXCEPTION 14 (Page Fault)", "cs=0x00000008", "cr2=0xfffffff0") if x86
             else ("DABORT: ", "va=0xfffffff0", "mode=0x00000013"), KERNEL_FAULT),
     }
@@ -175,12 +180,13 @@ def is_report(line, parts):
     return all(part.lower() in line.lower() for part in parts)
 
 
-def heartbeats(audit, task):
-    """Return the times of the heartbeats after the end of a task."""
-    ends = [i for i, r in enumerate(audit)
-            if r["type"] == REC_TASK_EXIT and r["operation"] == task]
-    return [r["jiffies"] for r in audit[ends[-1]:]
-            if r["type"] == REC_HEARTBEAT] if ends else []
+def heartbeats(audit, task, since=REC_TASK_EXIT):
+    """Return the times of the heartbeats after the end of a task, or after a
+    different event in its life."""
+    events = [i for i, r in enumerate(audit)
+              if r["type"] == since and r["operation"] == task]
+    return [r["jiffies"] for r in audit[events[-1]:]
+            if r["type"] == REC_HEARTBEAT] if events else []
 
 
 def boot(arch, tree, case):
@@ -201,7 +207,8 @@ def boot(arch, tree, case):
                 if any(is_report(line, case.report) for line in text.splitlines()):
                     stopping.wait(2)    # time for an incorrect restart
                     break
-            elif len(heartbeats(records(telemetry), program_task(text))) >= 2:
+            elif len(heartbeats(records(telemetry), program_task(text),
+                                REC_TASK_CREATE if case.endless else REC_TASK_EXIT)) >= 3:
                 break
         registers, _ = qemu.communicate(b"info registers\nquit\n", timeout=10)
     finally:
@@ -242,10 +249,16 @@ def attempt(arch, base, name, case):
     if "hostile: after" in log:
         wrong.append("the program continued")
 
+    if "PANIC" in log and not case.kernel_edit:
+        wrong.append("the kernel stopped")
     continues = f"User task {task} ended, the kernel continues" in log
     if case.kernel_edit:
         if continues or heartbeats(audit, task):
             wrong.append("the kernel continued after a fault of its own")
+    elif case.endless:
+        if continues or heartbeats(audit, task):
+            wrong.append("the program ended")
+        wrong += clock_faults(heartbeats(audit, task, REC_TASK_CREATE))
     elif not continues:
         wrong.append("the kernel did not continue")
     else:
@@ -272,12 +285,17 @@ def audit_faults(audit, task, expected, min_ticks):
               and r["payload_hash"][16:24] == of_task]
     if len(faults) != expected:
         wrong.append(f"{len(faults)} audit records for a fault, not {expected}")
-    beats = heartbeats(audit, task)
-    if len(beats) < 2:
-        wrong.append("no heartbeats after the program ended")
-    elif beats[1] - beats[0] < HEARTBEAT_TICKS * 9 // 10:
-        wrong.append(f"heartbeats do not follow the clock: {beats[:4]}")
-    return wrong
+    return wrong + clock_faults(heartbeats(audit, task))
+
+
+def clock_faults(beats):
+    """Return what is wrong in the times of the heartbeats."""
+    if len(beats) < 3:
+        return [f"{len(beats)} heartbeats, so the main loop does not run"]
+    gaps = [after - before for before, after in zip(beats, beats[1:])]
+    if min(gaps) < HEARTBEAT_TICKS * 9 // 10 or max(gaps) > HEARTBEAT_TICKS * 11 // 10:
+        return [f"heartbeats do not follow the clock: {beats[:6]}"]
+    return []
 
 
 def build(arch, tree):

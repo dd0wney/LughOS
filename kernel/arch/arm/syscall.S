@@ -25,6 +25,8 @@
 
 syscall_entry:
     push {r4-r11, lr}        @ save callee-saved + LR_svc (user return address)
+    mrs  r12, spsr           @ a different task can make a system call before
+    push {r12}               @ this one returns, and that changes SPSR_svc
 
     @ Shuffle args from (r7=num, r0..r2=args) → (r0=num, r1..r3=args).
     @ Move r2→r3 first so we don't clobber an arg before reading it.
@@ -35,6 +37,8 @@ syscall_entry:
 
     bl   syscall_handler
 
+    pop  {r12}
+    msr  spsr_cxsf, r12
     pop  {r4-r11, lr}        @ restore + LR_svc
     movs pc, lr              @ exception return: PC←lr, CPSR←SPSR_svc
 

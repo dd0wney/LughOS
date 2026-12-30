@@ -517,12 +517,14 @@ ifeq ($(X86_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh x86
 	@python3 scripts/test_witness.py x86
 	@python3 scripts/test_user_isolation.py x86
+	@python3 scripts/test_task_switch.py x86
 	@python3 scripts/test_stuck_port.py x86
 endif
 ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh arm
 	@python3 scripts/test_witness.py arm
 	@python3 scripts/test_user_isolation.py arm
+	@python3 scripts/test_task_switch.py arm
 	@python3 scripts/test_stuck_port.py arm
 endif
 ifeq ($(RISCV_TOOLCHAIN_AVAILABLE),1)

@@ -4,8 +4,10 @@
  *     r0 = prev, r1 = next
  *
  * Saves the callee-saved registers (r4-r11) and LR onto prev's kernel
- * stack, writes the resulting SP into prev->saved_sp, loads next->saved_sp
- * into SP, restores next's callee-saved regs + LR, and `bx lr` returns.
+ * stack, and also SP and LR of user mode: the CPU has only one pair of them
+ * for all user programs. Then it writes the resulting SP into
+ * prev->saved_sp, loads next->saved_sp into SP, restores the same registers
+ * of next, and `bx lr` returns.
  * To the C caller, the call to arm_context_switch APPEARS to return —
  * but in next's execution context. This is the standard co-routine /
  * kernel context switch pattern.
@@ -43,6 +45,13 @@ arm_context_switch:
     @ to the C caller of arm_context_switch.
     push  {r4-r11, lr}
 
+    @ SP and LR of user mode. This form of stm needs a base register that no
+    @ mode has twice, and an instruction before the next use of such a register.
+    sub   r2, sp, #8
+    stmia r2, {sp, lr}^
+    nop
+    mov   sp, r2
+
     @ Save SP into prev->saved_sp
     str   sp, [r0, #TASK_SAVED_SP_OFFSET]
 
@@ -53,6 +62,11 @@ arm_context_switch:
 
     @ Switch SP to next's saved stack
     ldr   sp, [r1, #TASK_SAVED_SP_OFFSET]
+
+    mov   r2, sp
+    ldmia r2, {sp, lr}^
+    nop
+    add   sp, sp, #8
 
     @ Restore next's callee-saved regs and LR
     pop   {r4-r11, lr}
