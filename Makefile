@@ -465,13 +465,21 @@ security-check:
 # Kernel code that needs no hardware, on the build machine. The test links the
 # object of the x86 kernel, so it tests the code that the kernel runs. An
 # x86-64 Linux runs the i386 program directly.
-host-test: services/scheduler/utils.x86.o
+HOST_TESTS = build/host/test_queue build/host/test_ring
+
+host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
+	@set -e; for test in $(HOST_TESTS); do echo "$$test"; ./$$test; done
+
+build/host/test_queue: services/scheduler/utils.x86.o
+build/host/test_ring: kernel/ring_buffer.x86.o
+
+# FORCE, because nothing here tracks the headers. One build takes a second.
+build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE
 	@mkdir -p build/host
 	./scripts/fix_toolchain_paths.sh $(X86_CC) -std=gnu11 -O1 -g -Wall -Wextra -Werror \
 		-ffreestanding -nostdlib -static -Itests/host/i386 -Iinclude \
-		tests/host/test_queue.c tests/host/i386/runtime.c $< -lgcc -o build/host/test_queue
-	./build/host/test_queue
+		$(filter %.c %.o,$^) -lgcc -o $@
 
 test: $(if $(filter 1,$(X86_TOOLCHAIN_AVAILABLE)),host-test) $(ALL_TARGETS)
 	@echo "Running tests for available architectures: $(ALL_TARGETS)"
