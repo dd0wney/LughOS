@@ -52,6 +52,8 @@ def changed(old, new):
 
 
 # name, log text, kernel bytes, expected exit status, text the report must hold
+GAP = "[log port not ready: 9 bytes lost]\n"
+
 CASES = [
     ("good log", GOOD, KERNEL, 0, ""),
     ("good log with CRLF", GOOD.replace("\n", "\r\n"), KERNEL, 0, ""),
@@ -81,13 +83,18 @@ CASES = [
      KERNEL, 1, "false claim"),
     ("claim in other words", GOOD + "Verified the Signature of a grid alert\n",
      KERNEL, 1, "false claim"),
-    ("log with a gap", GOOD + "[log port not ready: 9 bytes lost]\n", KERNEL, 1,
+    ("log with a gap", GOOD + GAP, KERNEL, 1,
      "gap in the log"),
     ("boot stopped early", without("Update test PASS"), KERNEL, 1,
      "Update test PASS"),
     ("empty log", "", KERNEL, 1, "Update test PASS"),
     ("kernel with no test groups", GOOD, b"\x7fELF no strings", 1,
      "no test groups"),
+] + [
+    # The timer interrupt of x86 can write its line into the report of the gap.
+    (f"gap, report split at {at}",
+     GOOD + GAP[:at] + "[00000064] [PIT] tick 100\n" + GAP[at:], KERNEL, 1,
+     "gap in the log") for at in range(1, len(GAP))
 ] + [
     # Groups that print no tally, so only their success line shows that they ran.
     (f"no result: {line}", without(line), KERNEL, 1, line) for line in (
