@@ -473,7 +473,8 @@ security-check:
 # Kernel code that needs no hardware, on the build machine. The test links the
 # object of the x86 kernel, so it tests the code that the kernel runs. An
 # x86-64 Linux runs the i386 program directly.
-HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains
+HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains \
+             build/host/test_frames
 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
@@ -484,6 +485,7 @@ host-test: $(HOST_TESTS)
 build/host/test_queue: services/scheduler/utils.x86.o
 build/host/test_ring: kernel/ring_buffer.x86.o
 build/host/test_domains: kernel/security/domain_graph.x86.o
+build/host/test_frames: kernel/mm/frames.x86.o
 
 # FORCE, because nothing here tracks the headers. One build takes a second.
 build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE
