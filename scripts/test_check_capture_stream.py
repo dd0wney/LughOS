@@ -11,13 +11,18 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from read_telemetry import format_record, parse_record  # noqa: E402
+
 RECORD_FMT = "<IHHQBBBBII16s"
 MAGIC = 0x4C474849
 VERSION = 2
 
+REC_OVERFLOW = 1
 REC_TASK_CREATE = 4
 REC_DOMAIN_EDGE = 8
 REC_FAULT = 9
+REC_RING_DAMAGED = 11
 
 DEAD_OP = 0xDEAD0000
 CAFE_OP = 0xCAFE0000
@@ -44,6 +49,12 @@ def cafe_fault():
 
 def domain_edge():
     return make_record(REC_DOMAIN_EDGE)
+
+
+def ring_damaged(head=256, tail=7):
+    """A damaged ring that refused 3 messages."""
+    return struct.pack(RECORD_FMT, MAGIC, VERSION, REC_RING_DAMAGED, 1000,
+        0, 0, 0, 0, 3, head, struct.pack("<I", tail) + b"\x00" * 12)
 
 
 def task_create(task_id=1, parent=TASK_PARENT_NONE):
@@ -89,6 +100,28 @@ def test_domain_edge_fails_clean():
     expect_rc(task_create() + domain_edge(), "clean", 1)
 
 
+def test_ring_damaged_fails_clean():
+    # Messages are missing from such a stream, also if the damage was real.
+    expect_rc(task_create() + ring_damaged(), "clean", 1)
+
+
+def test_damage_record_must_hold_the_damaged_index():
+    # The kernel resets the ring after the report. In the other order the
+    # record would hold two good indexes, and the evidence would be lost.
+    others = dead_fault() + cafe_fault() + domain_edge()
+    expect_rc(others + ring_damaged(head=0, tail=0xFFFFFFFF), "staged", 0)
+    expect_rc(others + ring_damaged(head=0, tail=0), "staged", 1)
+    expect_rc(task_create() + ring_damaged(head=0, tail=0), "clean", 1)
+
+
+def test_reader_tells_damage_from_overflow():
+    damage = format_record(parse_record(ring_damaged()))
+    for part in ("RING_DAMAGED", "dropped=3", "head=256", "tail=7"):
+        assert part in damage, damage
+    overflow = format_record(parse_record(make_record(REC_OVERFLOW, operation=3)))
+    assert "OVERFLOW" in overflow and "DAMAGED" not in overflow, overflow
+
+
 def test_real_fault_is_clean():
     expect_rc(task_create() + make_record(REC_FAULT, operation=REAL_OP), "clean", 0)
 
@@ -118,12 +151,14 @@ def test_bad_magic_fails():
         assert "magic" in out, out
 
 
-def test_staged_requires_all_three():
-    expect_rc(dead_fault() + cafe_fault() + domain_edge(), "staged", 0)
-    out = expect_rc(cafe_fault() + domain_edge(), "staged", 1)
-    assert "missing dead_fault" in out, out
-    expect_rc(dead_fault() + domain_edge(), "staged", 1)
-    expect_rc(dead_fault() + cafe_fault(), "staged", 1)
+def test_staged_requires_every_fingerprint():
+    parts = {"dead_fault": dead_fault(), "cafe_fault": cafe_fault(),
+             "domain_edge": domain_edge(), "ring_damaged": ring_damaged()}
+    expect_rc(b"".join(parts.values()), "staged", 0)
+    for name in parts:
+        rest = b"".join(raw for other, raw in parts.items() if other != name)
+        out = expect_rc(rest, "staged", 1)
+        assert f"missing {name}" in out, out
 
 
 TESTS = [
@@ -136,7 +171,10 @@ TESTS = [
     test_empty_file_fails_clean,
     test_trailing_partial_record_ignored,
     test_bad_magic_fails,
-    test_staged_requires_all_three,
+    test_staged_requires_every_fingerprint,
+    test_ring_damaged_fails_clean,
+    test_damage_record_must_hold_the_damaged_index,
+    test_reader_tells_damage_from_overflow,
 ]
 
 

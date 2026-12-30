@@ -63,6 +63,11 @@ For TASK_EXIT records (type=7, v2+ J4), the layout is:
   operation     = task_id (full uint32)
   checksum      = (uint32_t)exit_code   (display as signed int32)
   payload_hash  = [zeros:128]
+
+For RING_DAMAGED records (type=11), the layout is:
+  operation     = messages refused since the damage
+  checksum      = head
+  payload_hash  = [tail:32][zeros:96]
 """
 
 import argparse
@@ -84,7 +89,8 @@ REC_TYPE_NAME = {0: "MSG", 1: "OVERFLOW", 2: "HEARTBEAT", 3: "DENY",
                  7: "TASK_EXIT",
                  8: "DOMAIN_EDGE",
                  9: "FAULT",
-                 10: "WORKFLOW"}
+                 10: "WORKFLOW",
+                 11: "RING_DAMAGED"}
 
 # WORKFLOW record subtypes, carried in the `protocol` byte.
 # Mirrors the WF_EV_* constants in include/workflow.h.
@@ -154,6 +160,13 @@ def format_record(r: dict) -> str:
 
     if r["type"] == 1:  # OVERFLOW
         return f"[j={j:>7}]  OVERFLOW  dropped={r['operation']}"
+
+    if r["type"] == 11:  # RING_DAMAGED — kernel memory damage, not load
+        tail = _unpack_le32(bytes.fromhex(r["payload_hash"]), 0)
+        return (
+            f"[j={j:>7}]  RING_DAMAGED dropped={r['operation']} "
+            f"head={r['checksum']} tail={tail} (unread messages lost)"
+        )
 
     if r["type"] == 2:  # HEARTBEAT
         return f"[j={j:>7}]  HEARTBEAT"

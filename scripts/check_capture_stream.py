@@ -4,8 +4,8 @@
 A clean capture has the kernel_task backfill record and no staged record.
 The backfill is the TASK_CREATE that task_emit_kernel_create_event() emits
 first on each boot. Its presence shows the auditor path worked for this boot.
-A staged capture has a FAULT 0xDEAD0000, a FAULT 0xCAFE0000, and a
-DOMAIN_EDGE. These come from the self-test, not from real traffic.
+A staged capture has a FAULT 0xDEAD0000, a FAULT 0xCAFE0000, a DOMAIN_EDGE and
+a RING_DAMAGED. These come from the self-tests, not from real traffic.
 
 Usage:
     python3 scripts/check_capture_stream.py FILE --expect {clean,staged}
@@ -17,11 +17,14 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from read_telemetry import MAGIC, RECORD_SIZE, TASK_PARENT_NONE, parse_record  # noqa: E402
+from read_telemetry import (  # noqa: E402
+    MAGIC, RECORD_SIZE, TASK_PARENT_NONE, _unpack_le32, parse_record)
 
 REC_TASK_CREATE = 4
 REC_DOMAIN_EDGE = 8
 REC_FAULT = 9
+REC_RING_DAMAGED = 11
+RING_CAPACITY = 256     # IPC_RING_CAPACITY in include/ring_buffer.h
 
 DEAD_OP = 0xDEAD0000
 CAFE_OP = 0xCAFE0000
@@ -50,7 +53,8 @@ def load_records(path):
 # Every fingerprint the boot self-tests leave in the stream. A capture of the
 # test build must show all of them (the positive control); a capture of the
 # capture build must show none.
-STAGED_FINGERPRINTS = frozenset({"dead_fault", "cafe_fault", "domain_edge"})
+STAGED_FINGERPRINTS = frozenset(
+    {"dead_fault", "cafe_fault", "domain_edge", "ring_damaged"})
 
 
 def fingerprint(record):
@@ -63,7 +67,16 @@ def fingerprint(record):
     policy-load step exists yet, so an edge in a capture is either test
     pollution or a new policy source. Both must fail the clean check loudly
     rather than pass as an edge that happens to look real.
+
+    Any RING_DAMAGED counts too. Messages are missing from a stream with a real
+    one, so it is no training data. The self-test must show the damaged index:
+    without it the kernel reset the ring before it wrote the record.
     """
+    if record["type"] == REC_RING_DAMAGED:
+        tail = _unpack_le32(bytes.fromhex(record["payload_hash"]), 0)
+        if max(record["checksum"], tail) >= RING_CAPACITY:
+            return "ring_damaged"
+        return "ring_damaged_without_index"
     if record["type"] == REC_DOMAIN_EDGE:
         return "domain_edge"
     if record["type"] != REC_FAULT:

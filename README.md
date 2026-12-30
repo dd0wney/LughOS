@@ -40,7 +40,7 @@ For x86 target development, you need an i686-elf cross-compiler. For instruction
 
 ### Goo compiler
 
-The message queue is written in [Goo](https://github.com/goo-lang/goolang), so every build needs its compiler. This installs the pinned release in `.toolchain/` and checks its hash:
+Some of the kernel is written in [Goo](https://github.com/goo-lang/goolang), so every build needs its compiler. This installs the pinned release in `.toolchain/` and checks its hash:
 
 ```bash
 scripts/fetch_goo.sh

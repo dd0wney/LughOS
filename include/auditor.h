@@ -15,7 +15,7 @@
 #define AUDITOR_TELEMETRY_VERSION 2u
 
 #define AUDITOR_REC_MSG          0u  /* normal IPC message event  */
-#define AUDITOR_REC_OVERFLOW     1u  /* ring dropped N messages   */
+#define AUDITOR_REC_OVERFLOW     1u  /* a full ring or txn log dropped N */
 #define AUDITOR_REC_HEARTBEAT    2u  /* 1-second keepalive        */
 #define AUDITOR_REC_DENY         3u  /* capability/domain denied  */
 #define AUDITOR_REC_TASK_CREATE  4u  /* task spawned via create_task */
@@ -25,6 +25,7 @@
 #define AUDITOR_REC_DOMAIN_EDGE  8u  /* domain matrix mutation    */
 #define AUDITOR_REC_FAULT        9u  /* CPU exception             */
 #define AUDITOR_REC_WORKFLOW    10u  /* durable-workflow step boundary */
+#define AUDITOR_REC_RING_DAMAGED 11u /* ring index out of range, ring reset */
 
 /* Fault subtypes — packed into the wire record's `protocol` byte.
  * The DFSR W-bit (bit 11) is decoded at the call site so Python
@@ -41,6 +42,10 @@
  * Field semantics by record type:
  *   MSG:         priority, src_domain, protocol, channel_id, operation, checksum, payload_hash
  *   OVERFLOW:    all context fields zero; operation = drop count
+ *   RING_DAMAGED: operation = messages refused since the damage,
+ *                checksum = head, payload_hash[0..3] = tail, other fields zero.
+ *                The unread messages are lost too, and nobody knows how many.
+ *                The ring starts empty after this record.
  *   HEARTBEAT:   all fields zero
  *   DENY:        priority=attempted, src_domain, protocol, channel_id,
  *                operation=attempted OP_*, checksum=[reason:8][dst_domain:8][dst_channel:8][rsvd:8],

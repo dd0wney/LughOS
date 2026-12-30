@@ -136,6 +136,25 @@ static void emit_overflow_record(uint32_t dropped) {
     tlm_write_bytes(&rec, sizeof(rec));
 }
 
+/* Not an OVERFLOW, which reports a full ring or txn log: an index out of range
+ * means that something wrote over the kernel's memory. The unread messages are
+ * lost. */
+static void emit_ring_damaged_record(const ipc_ring_t *ring) {
+    auditor_record_t rec;
+    const uint32_t tail = ring->tail;
+    init_record(&rec, AUDITOR_REC_RING_DAMAGED);
+    rec.priority   = 0;
+    rec.src_domain = 0;
+    rec.protocol   = 0;
+    rec.channel_id = 0;
+    rec.operation  = ring->damage_drops;
+    rec.checksum   = ring->head;
+    uint32_t i;
+    for (i = 0; i < 16u; i++)
+        rec.payload_hash[i] = (i < 4u) ? (uint8_t)(tail >> (8u * i)) : 0u;
+    tlm_write_bytes(&rec, sizeof(rec));
+}
+
 static void emit_heartbeat_record(void) {
     auditor_record_t rec;
     init_record(&rec, AUDITOR_REC_HEARTBEAT);
@@ -564,6 +583,12 @@ void auditor_tick(void) {
     if (ipc_ring.overflow > 0) {
         emit_overflow_record(ipc_ring.overflow);
         ipc_ring.overflow = 0;
+    }
+    if (ring_damaged(&ipc_ring)) {
+        /* Report first: the reset destroys the evidence. Without the reset the
+         * ring refuses every message from now on. */
+        emit_ring_damaged_record(&ipc_ring);
+        ring_init(&ipc_ring);
     }
 
     message_t msg;

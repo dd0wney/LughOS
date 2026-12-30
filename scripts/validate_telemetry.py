@@ -56,6 +56,7 @@ REC_TYPE_NAME = {
     8: "DOMAIN_EDGE",
     9: "FAULT",
     10: "WORKFLOW",
+    11: "RING_DAMAGED",
 }
 
 # Categories a healthy boot exercises (test_auditor, test_ipc_enforcement,
