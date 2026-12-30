@@ -23,7 +23,7 @@ type message struct {
 type ring struct {
 	head        uint32 // next write slot
 	tail        uint32 // next read slot
-	overflow    uint32 // messages refused by a full ring
+	overflow    uint32 // messages refused by a full ring; log_transaction adds its drops
 	damageDrops uint32 // messages refused by a damaged index
 	buf         [capacity]message
 }

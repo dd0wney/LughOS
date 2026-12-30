@@ -136,8 +136,9 @@ static void emit_overflow_record(uint32_t dropped) {
     tlm_write_bytes(&rec, sizeof(rec));
 }
 
-/* Not an OVERFLOW: that one means load, this one means that something wrote over
- * the kernel's memory. The unread messages are lost. */
+/* Not an OVERFLOW, which reports a full ring or txn log: an index out of range
+ * means that something wrote over the kernel's memory. The unread messages are
+ * lost. */
 static void emit_ring_damaged_record(const ipc_ring_t *ring) {
     auditor_record_t rec;
     const uint32_t tail = ring->tail;

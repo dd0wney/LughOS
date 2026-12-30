@@ -17,7 +17,7 @@
 typedef struct {
     volatile uint32_t head;     /* next write slot — ipc_send path   */
     volatile uint32_t tail;     /* next read slot  — auditor_tick   */
-    uint32_t          overflow; /* messages refused by a full ring    */
+    uint32_t          overflow; /* refused by a full ring, and drops of the txn log */
     uint32_t          damage_drops; /* messages refused by a damaged index */
     message_t         buf[IPC_RING_CAPACITY];
 } ipc_ring_t;
