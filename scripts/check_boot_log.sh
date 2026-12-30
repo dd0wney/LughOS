@@ -76,6 +76,11 @@ if [ -n "${abort}" ]; then
     fail "kernel aborted: ${abort}"
 fi
 
+# A failure could be in the part that is not there.
+while IFS= read -r line; do
+    fail "gap in the log: ${line}"
+done < <(grep -aE 'log port not ready: [0-9]+ bytes lost' "${LOG}")
+
 # The kernel has no signatures, so no line can say anything true about one.
 # The first real signature must change this rule.
 while IFS= read -r line; do

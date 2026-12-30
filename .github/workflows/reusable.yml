@@ -188,6 +188,13 @@ jobs:
           ARCH: ${{ matrix.architecture }}
         run: python3 scripts/test_user_isolation.py "$ARCH"
 
+      # Builds a kernel too, on arm.
+      - name: Test that a stuck serial port does not stop the kernel
+        if: inputs.run-tests && matrix.architecture != 'riscv'
+        env:
+          ARCH: ${{ matrix.architecture }}
+        run: python3 scripts/test_stuck_port.py "$ARCH"
+
       # `with:` values are not shell, so interpolating the matrix value
       # here carries no injection risk. Only `run:` blocks need the env
       # indirection.

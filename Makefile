@@ -94,6 +94,7 @@ KERNEL_COMMON_SRC = \
   kernel/fs/storage.c \
   kernel/ipc/ipc.c \
   kernel/drivers/console.c \
+  kernel/drivers/serial.c \
   kernel/sched/priority.c \
   kernel/sched/task.c \
   kernel/user.c
@@ -475,7 +476,7 @@ security-check:
 # x86-64 Linux runs the i386 program directly.
 HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains \
              build/host/test_frames build/host/test_sha256 \
-             build/host/test_update
+             build/host/test_update build/host/test_serial
 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
@@ -492,6 +493,9 @@ build/host/test_sha256: kernel/sha256.x86.o kernel/crypto.x86.o
 build/host/test_update: services/update/sandbox.x86.o services/workflow/workflow.x86.o \
                         kernel/sha256.x86.o kernel/crypto.x86.o
 
+build/host/test_serial: kernel/drivers/serial.x86.o kernel/drivers/console.x86.o kernel/log.x86.o \
+                        services/auditor/exporter.x86.o kernel/ring_buffer.x86.o
+
 # FORCE, because nothing here tracks the headers. One build takes a second.
 build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE
 	@mkdir -p build/host
@@ -507,11 +511,13 @@ ifeq ($(X86_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh x86
 	@python3 scripts/test_witness.py x86
 	@python3 scripts/test_user_isolation.py x86
+	@python3 scripts/test_stuck_port.py x86
 endif
 ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh arm
 	@python3 scripts/test_witness.py arm
 	@python3 scripts/test_user_isolation.py arm
+	@python3 scripts/test_stuck_port.py arm
 endif
 ifeq ($(RISCV_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh riscv || [ $$? -eq 2 ]  # 2 = partial

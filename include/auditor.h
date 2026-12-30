@@ -15,7 +15,7 @@
 #define AUDITOR_TELEMETRY_VERSION 2u
 
 #define AUDITOR_REC_MSG          0u  /* normal IPC message event  */
-#define AUDITOR_REC_OVERFLOW     1u  /* a full ring or txn log dropped N */
+#define AUDITOR_REC_OVERFLOW     1u  /* N messages or records were lost */
 #define AUDITOR_REC_HEARTBEAT    2u  /* 1-second keepalive        */
 #define AUDITOR_REC_DENY         3u  /* capability/domain denied  */
 #define AUDITOR_REC_TASK_CREATE  4u  /* task spawned via create_task */
@@ -26,6 +26,11 @@
 #define AUDITOR_REC_FAULT        9u  /* CPU exception             */
 #define AUDITOR_REC_WORKFLOW    10u  /* durable-workflow step boundary */
 #define AUDITOR_REC_RING_DAMAGED 11u /* ring index out of range, ring reset */
+
+/* Where the losses of an OVERFLOW record occurred — the `protocol` byte. */
+#define AUDITOR_LOST_IN_RING 0u  /* messages, by a full ring or txn log */
+#define AUDITOR_LOST_AT_PORT 1u  /* records of any type, by a serial port that
+                                  * was not ready. They belong in this place. */
 
 /* Fault subtypes — packed into the wire record's `protocol` byte.
  * The DFSR W-bit (bit 11) is decoded at the call site so Python
@@ -41,7 +46,8 @@
  *
  * Field semantics by record type:
  *   MSG:         priority, src_domain, protocol, channel_id, operation, checksum, payload_hash
- *   OVERFLOW:    all context fields zero; operation = drop count
+ *   OVERFLOW:    operation = drop count, protocol = AUDITOR_LOST_*,
+ *                other fields zero
  *   RING_DAMAGED: operation = messages refused since the damage,
  *                checksum = head, payload_hash[0..3] = tail, other fields zero.
  *                The unread messages are lost too, and nobody knows how many.

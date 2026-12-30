@@ -28,7 +28,7 @@
  * domain number that triggered the fault.
  *
  * We intentionally call log_message here even though the MMU is on:
- * log_message → serial_write → PL011 MMIO at 0x101F1000. That region
+ * log_message → serial_log → PL011 MMIO at 0x101F1000. That region
  * is identity-mapped by arm_mmu.c with AP=01 (kernel RW), so we're not
  * relying on any user-mode mapping. If log_message itself faulted we'd
  * recurse into the abort handler — kept it linear and simple.

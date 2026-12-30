@@ -81,6 +81,8 @@ CASES = [
      KERNEL, 1, "false claim"),
     ("claim in other words", GOOD + "Verified the Signature of a grid alert\n",
      KERNEL, 1, "false claim"),
+    ("log with a gap", GOOD + "[log port not ready: 9 bytes lost]\n", KERNEL, 1,
+     "gap in the log"),
     ("boot stopped early", without("Update test PASS"), KERNEL, 1,
      "Update test PASS"),
     ("empty log", "", KERNEL, 1, "Update test PASS"),

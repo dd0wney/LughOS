@@ -5,7 +5,7 @@
  * panic that writes a single-letter code to PL011 UART0 (`EXC:X\n`) and
  * busy-loops. The panic path does direct MMIO with no function calls —
  * advisor caveat: a panic that re-enters the broken layer (log_message →
- * serial_write → fault) gives you nothing.
+ * serial_log → fault) gives you nothing.
  *
  * Codes:
  *   U = Undefined instruction

@@ -1,6 +1,7 @@
 #include "lugh.h"
 #include "auditor.h"
 #include "hardware.h"
+#include "serial.h"
 #include "interrupt.h"
 
 #define DRAIN_BATCH 32u
@@ -10,71 +11,6 @@ volatile uint8_t auditor_enabled = 0;
 
 static uint64_t tick_count       = 0;
 static uint32_t heartbeat_counter = 0;
-
-/* ── Telemetry sink ────────────────────────────────────────────────
- * Per-arch backend writing fixed-size auditor_record_t records to a
- * dedicated serial port, separate from the kernel log console.
- *   x86 → COM2 (0x2F8) via 8250 I/O ports.
- *   ARM → PL011 UART1 (0x101F2000) on versatilepb via MMIO.
- * Capture from QEMU with a second -serial argument:
- *   x86:  -serial mon:stdio -serial file:/tmp/lugh_ipc.bin
- *   ARM:  -serial file:/tmp/lugh-arm.log -serial file:/tmp/lugh_ipc.bin
- * The wire format is identical across arches — scripts/read_telemetry.py
- * parses either capture identically. */
-
-#ifdef __i386__
-#define COM2_PORT      0x2F8u
-#define COM2_LSR       (COM2_PORT + 5u)
-#define COM2_THR_EMPTY 0x20u
-
-static void tlm_init(void) {
-    outb(COM2_PORT + 1, 0x00);
-    outb(COM2_PORT + 3, 0x80);
-    outb(COM2_PORT + 0, 0x03);
-    outb(COM2_PORT + 1, 0x00);
-    outb(COM2_PORT + 3, 0x03);
-    outb(COM2_PORT + 2, 0xC7);
-    outb(COM2_PORT + 4, 0x0B);
-}
-
-static void tlm_write_bytes(const void *buf, uint32_t len) {
-    const uint8_t *p = (const uint8_t *)buf;
-    uint32_t i;
-    for (i = 0; i < len; i++) {
-        while (!(inb(COM2_LSR) & COM2_THR_EMPTY))
-            ;
-        outb(COM2_PORT, p[i]);
-    }
-}
-
-#elif defined(__arm__)
-/* PL011 UART1 on versatilepb. QEMU's PL011 model is usable from reset,
- * so init is a no-op. DR at +0x00 (32-bit write, low byte to FIFO);
- * FR at +0x18, bit 5 = TXFF (FIFO full). */
-#define PL011_U1_DR (*(volatile uint32_t *)(0x101F2000u + 0x00u))
-#define PL011_U1_FR (*(volatile uint32_t *)(0x101F2000u + 0x18u))
-#define PL011_FR_TXFF (1u << 5)
-
-static void tlm_init(void) { }
-
-static void tlm_write_bytes(const void *buf, uint32_t len) {
-    const uint8_t *p = (const uint8_t *)buf;
-    uint32_t i;
-    for (i = 0; i < len; i++) {
-        while ((PL011_U1_FR & PL011_FR_TXFF) != 0u) { }
-        PL011_U1_DR = (uint32_t)p[i];
-    }
-}
-
-#else
-/* RISC-V and other targets: record formatting still runs so the paths
- * stay exercised on every build, but bytes are discarded until a real
- * sink is wired (likely a second SBI console). */
-static void tlm_init(void) { }
-static void tlm_write_bytes(const void *buf, uint32_t len) {
-    (void)buf; (void)len;
-}
-#endif
 
 /* ── Payload fingerprint: 4× FNV-1a-32 with distinct seeds ──────── */
 
@@ -105,6 +41,62 @@ static void init_record(auditor_record_t *rec, uint16_t type) {
     rec->jiffies     = hw_get_jiffies();
 }
 
+static void init_overflow_record(auditor_record_t *rec, uint8_t source, uint32_t lost) {
+    init_record(rec, AUDITOR_REC_OVERFLOW);
+    rec->priority   = 0;
+    rec->src_domain = 0;
+    rec->protocol   = source;
+    rec->channel_id = 0;
+    rec->operation  = lost;
+    rec->checksum   = 0;
+    uint32_t i;
+    for (i = 0; i < 16u; i++) rec->payload_hash[i] = 0;
+}
+
+/* ── Telemetry sink ────────────────────────────────────────────────
+ * Records go to a serial port of their own, separate from the log. Capture them
+ * from QEMU with a second -serial argument:
+ *   x86:  -serial mon:stdio -serial file:/tmp/lugh_ipc.bin
+ *   ARM:  -serial file:/tmp/lugh-arm.log -serial file:/tmp/lugh_ipc.bin
+ *
+ * If the port is not ready, whole records are lost, and an OVERFLOW record says
+ * how many. A reader takes records of a fixed size, so a cut record would damage
+ * all that follow. The kernel thus keeps what the port did not take yet, and
+ * sends it before anything else.
+ *
+ * It keeps two records, an OVERFLOW and the record after it. With room for only
+ * one, a port that sticks again and again would send OVERFLOW records and nothing
+ * else, because each of them would cause the loss of the next record. */
+
+static auditor_record_t pending[2];
+static uint32_t         pending_size;   /* its last bytes, which are still to send */
+static uint32_t         lost_records;   /* since the last OVERFLOW record */
+
+/* Returns true if nothing is left, so that the next record is safe. */
+static bool send_pending(void) {
+    const uint8_t *end = (const uint8_t *)pending + sizeof(pending);
+    while (pending_size > 0u) {
+        if (!serial_put(SERIAL_AUDIT, *(end - pending_size))) return false;
+        pending_size--;
+    }
+    return true;
+}
+
+static void tlm_write(const auditor_record_t *rec) {
+    if (!send_pending()) {
+        lost_records++;
+        return;
+    }
+    pending[1] = *rec;
+    pending_size = sizeof(pending[1]);
+    if (lost_records > 0u) {
+        init_overflow_record(&pending[0], AUDITOR_LOST_AT_PORT, lost_records);
+        lost_records = 0u;
+        pending_size = sizeof(pending);
+    }
+    (void)send_pending();       /* what the port does not take now goes out later */
+}
+
 /* ── Record emission ─────────────────────────────────────────────── */
 
 /* msg._padding1 was stamped in ipc_send with [channel_id:8][domain:8][protocol:8][0:8].
@@ -119,21 +111,13 @@ static void emit_msg_record(const message_t *msg) {
     rec.operation   = msg->operation;
     rec.checksum    = msg->checksum;
     payload_fingerprint(msg->payload, rec.payload_hash);
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 static void emit_overflow_record(uint32_t dropped) {
     auditor_record_t rec;
-    init_record(&rec, AUDITOR_REC_OVERFLOW);
-    rec.priority   = 0;
-    rec.src_domain = 0;
-    rec.protocol   = 0;
-    rec.channel_id = 0;
-    rec.operation  = dropped;
-    rec.checksum   = 0;
-    uint32_t i;
-    for (i = 0; i < 16u; i++) rec.payload_hash[i] = 0;
-    tlm_write_bytes(&rec, sizeof(rec));
+    init_overflow_record(&rec, AUDITOR_LOST_IN_RING, dropped);
+    tlm_write(&rec);
 }
 
 /* Not an OVERFLOW, which reports a full ring or txn log: an index out of range
@@ -152,7 +136,7 @@ static void emit_ring_damaged_record(const ipc_ring_t *ring) {
     uint32_t i;
     for (i = 0; i < 16u; i++)
         rec.payload_hash[i] = (i < 4u) ? (uint8_t)(tail >> (8u * i)) : 0u;
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 static void emit_heartbeat_record(void) {
@@ -166,7 +150,7 @@ static void emit_heartbeat_record(void) {
     rec.checksum   = 0;
     uint32_t i;
     for (i = 0; i < 16u; i++) rec.payload_hash[i] = 0;
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 /* ── Structural event emission (sync — no ring) ──────────────────── */
@@ -210,7 +194,7 @@ static void emit_chan_create_record(uint32_t channel_id,
         rec.payload_hash[i * 4u + 2u] = (uint8_t)(vals[i] >> 16);
         rec.payload_hash[i * 4u + 3u] = (uint8_t)(vals[i] >> 24);
     }
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 void auditor_chan_create(uint32_t channel_id,
@@ -259,7 +243,7 @@ static void emit_chan_connect_record(uint32_t src_channel_id,
         rec.payload_hash[i * 4u + 2u] = (uint8_t)(vals[i] >> 16);
         rec.payload_hash[i * 4u + 3u] = (uint8_t)(vals[i] >> 24);
     }
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 void auditor_chan_connect(uint32_t src_channel_id,
@@ -303,7 +287,7 @@ static void emit_domain_edge_record(uint32_t src_domain,
         rec.payload_hash[i * 4u + 2u] = (uint8_t)(vals[i] >> 16);
         rec.payload_hash[i * 4u + 3u] = (uint8_t)(vals[i] >> 24);
     }
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 void auditor_domain_edge(uint32_t src_domain,
@@ -360,7 +344,7 @@ static void emit_task_create_record(uint32_t task_id,
         rec.payload_hash[i * 4u + 2u] = (uint8_t)(vals[i] >> 16);
         rec.payload_hash[i * 4u + 3u] = (uint8_t)(vals[i] >> 24);
     }
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 void auditor_task_create(uint32_t task_id,
@@ -395,7 +379,7 @@ static void emit_task_exit_record(uint32_t task_id, int exit_code) {
     rec.checksum   = (uint32_t)exit_code;
     uint32_t i;
     for (i = 0; i < 16u; i++) rec.payload_hash[i] = 0;
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 /* FAULT: synchronous panic-path event. Reads current_task directly
@@ -436,7 +420,7 @@ static void emit_fault_record(uint32_t fault_pc,
         rec.payload_hash[i * 4u + 2u] = (uint8_t)(vals[i] >> 16);
         rec.payload_hash[i * 4u + 3u] = (uint8_t)(vals[i] >> 24);
     }
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 void auditor_fault(uint32_t fault_pc,
@@ -510,14 +494,14 @@ void auditor_deny(const auditor_deny_info_t *info) {
     uint8_t depth  = info->lineage_depth & 0x0Fu;
     uint8_t sibs   = info->sibling_count & 0x0Fu;
     rec.payload_hash[15] = (uint8_t)((depth << 4) | sibs);
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 /* ── Service entry points ────────────────────────────────────────── */
 
 void auditor_init(void) {
     ring_init(&ipc_ring);
-    tlm_init();
+    serial_init(SERIAL_AUDIT);
     auditor_enabled = 1;
     log_message(LOG_INFO,
         "Auditor: armed (ring capacity=%u, record_size=%u)\n",
@@ -560,7 +544,7 @@ static void emit_workflow_record(uint64_t workflow_id,
         rec.payload_hash[i * 4u + 2u] = (uint8_t)(vals[i] >> 16);
         rec.payload_hash[i * 4u + 3u] = (uint8_t)(vals[i] >> 24);
     }
-    tlm_write_bytes(&rec, sizeof(rec));
+    tlm_write(&rec);
 }
 
 void auditor_workflow(uint64_t workflow_id,
@@ -580,15 +564,22 @@ void auditor_tick(void) {
     if (!auditor_enabled)
         return;
 
-    if (ipc_ring.overflow > 0) {
+    /* Keep this number while the port has older data to send: in a lost record,
+     * all these messages would count as one. Also keep it if records were lost
+     * and messages wait. The report of the lost records then goes out with a
+     * message, and not with one more report. */
+    if (ipc_ring.overflow > 0 && send_pending() &&
+        (lost_records == 0u || ring_len(&ipc_ring) == 0u)) {
         emit_overflow_record(ipc_ring.overflow);
         ipc_ring.overflow = 0;
     }
     if (ring_damaged(&ipc_ring)) {
         /* Report first: the reset destroys the evidence. Without the reset the
          * ring refuses every message from now on. */
+        const uint32_t overflow = ipc_ring.overflow;    /* can still wait, see above */
         emit_ring_damaged_record(&ipc_ring);
         ring_init(&ipc_ring);
+        ipc_ring.overflow = overflow;
     }
 
     message_t msg;
