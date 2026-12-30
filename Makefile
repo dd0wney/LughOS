@@ -476,7 +476,8 @@ security-check:
 # x86-64 Linux runs the i386 program directly.
 HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains \
              build/host/test_frames build/host/test_sha256 \
-             build/host/test_update build/host/test_serial
+             build/host/test_update build/host/test_serial \
+             build/host/test_transport
 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
@@ -495,6 +496,8 @@ build/host/test_update: services/update/sandbox.x86.o services/workflow/workflow
 
 build/host/test_serial: kernel/drivers/serial.x86.o kernel/drivers/console.x86.o kernel/log.x86.o \
                         services/auditor/exporter.x86.o kernel/ring_buffer.x86.o
+
+build/host/test_transport: kernel/nngcompat.x86.o kernel/ipc/ipc.x86.o
 
 # FORCE, because nothing here tracks the headers. One build takes a second.
 build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE

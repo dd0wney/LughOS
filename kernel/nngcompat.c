@@ -67,10 +67,23 @@ typedef struct {
 
 static msg_slot_t msg_slots[MAX_MESSAGES];
 
+/* ── Socket references ────────────────────────────────────────── */
+
+/* Names one socket for as long as someone can answer it. The id is not enough:
+ * a closed socket gives its id to the next new one, which can belong to a
+ * different domain. */
+typedef struct {
+    int      id;
+    uint32_t opened;           /* times_opened[id] when this was stored  */
+} socket_ref_t;
+
+static const socket_ref_t NO_SOCKET = { -1, 0u };
+
 /* ── Per-socket incoming queue ────────────────────────────────── */
 
 typedef struct {
-    nng_msg_t *messages[MAX_QUEUED_MSGS];
+    nng_msg_t   *messages[MAX_QUEUED_MSGS];
+    socket_ref_t senders[MAX_QUEUED_MSGS];
     int head, tail, count;
 } incoming_queue_t;
 
@@ -80,8 +93,8 @@ static incoming_queue_t recv_queues[MAX_SOCKETS];
 
 typedef struct {
     int      rr_idx;           /* round-robin cursor for REQ/PUSH         */
-    int      reply_src;        /* REP: socket id that sent the last REQ   */
-    int      respondent_src;   /* RESPONDENT: surveyor id of last survey  */
+    socket_ref_t answer_to;    /* REP, RESPONDENT: the sender of the message
+                                * that this socket received last          */
     uint64_t survey_deadline;  /* SURVEYOR: jiffies when survey expires   */
     bool     survey_active;    /* SURVEYOR: a survey is in flight         */
     /* SUB topic prefix list */
@@ -92,6 +105,7 @@ typedef struct {
 
 static socket_state_t sock_state[MAX_SOCKETS];
 static nng_socket_t   socket_pool[MAX_SOCKETS];
+static uint32_t       times_opened[MAX_SOCKETS];
 
 /* ── Logical pipe (connection) table ──────────────────────────── */
 
@@ -109,19 +123,28 @@ static bool socket_valid(int id) {
     return id >= 0 && id < MAX_SOCKETS && socket_pool[id].id == id;
 }
 
+static socket_ref_t socket_ref(int id) {
+    return (socket_ref_t){ id, times_opened[id] };
+}
+
+static bool socket_ref_valid(socket_ref_t ref) {
+    return socket_valid(ref.id) && times_opened[ref.id] == ref.opened;
+}
+
 /* Enqueue an already-allocated msg into a socket's incoming queue. */
-static int enqueue_incoming(int sock_id, nng_msg_t *msg) {
+static int enqueue_incoming(int from_id, int sock_id, nng_msg_t *msg) {
     incoming_queue_t *q = &recv_queues[sock_id];
     if (q->count >= MAX_QUEUED_MSGS)
         return NNG_ENOMEM;
     q->messages[q->tail] = msg;
+    q->senders[q->tail] = socket_ref(from_id);
     q->tail = (q->tail + 1) & (MAX_QUEUED_MSGS - 1);
     q->count++;
     return NNG_OK;
 }
 
 /* Copy src_msg body into a fresh allocation and enqueue at sock_id. */
-static int deliver_copy(int sock_id, const nng_msg_t *src_msg) {
+static int deliver_copy(int from_id, int sock_id, const nng_msg_t *src_msg) {
     nng_msg_t *copy;
     int rv = nng_msg_alloc(&copy, 0);
     if (rv != NNG_OK)
@@ -130,7 +153,7 @@ static int deliver_copy(int sock_id, const nng_msg_t *src_msg) {
         rv = nng_msg_append(copy, src_msg->body, src_msg->body_len);
         if (rv != NNG_OK) { nng_msg_free(copy); return rv; }
     }
-    rv = enqueue_incoming(sock_id, copy);
+    rv = enqueue_incoming(from_id, sock_id, copy);
     if (rv != NNG_OK)
         nng_msg_free(copy);
     return rv;
@@ -188,11 +211,10 @@ void nng_init(void) {
         recv_queues[i].head = recv_queues[i].tail = recv_queues[i].count = 0;
         for (int j = 0; j < MAX_QUEUED_MSGS; j++)
             recv_queues[i].messages[j] = NULL;
-        sock_state[i].rr_idx         = 0;
-        sock_state[i].reply_src      = -1;
-        sock_state[i].respondent_src = -1;
-        sock_state[i].survey_active  = false;
-        sock_state[i].num_topics     = 0;
+        sock_state[i].rr_idx        = 0;
+        sock_state[i].answer_to     = NO_SOCKET;
+        sock_state[i].survey_active = false;
+        sock_state[i].num_topics    = 0;
     }
     for (int i = 0; i < MAX_PIPES; i++)
         pipes[i].in_use = false;
@@ -296,11 +318,11 @@ int nng_socket_create(nng_socket_t *sock, int protocol) {
 
     sock->id = id; sock->protocol = protocol; sock->flags = 0;
     socket_pool[id] = *sock;
-    sock_state[id].rr_idx         = 0;
-    sock_state[id].reply_src      = -1;
-    sock_state[id].respondent_src = -1;
-    sock_state[id].survey_active  = false;
-    sock_state[id].num_topics     = 0;
+    times_opened[id]++;
+    sock_state[id].rr_idx        = 0;
+    sock_state[id].answer_to     = NO_SOCKET;
+    sock_state[id].survey_active = false;
+    sock_state[id].num_topics    = 0;
     log_message(LOG_DEBUG, "Created socket %d with protocol %d\n", id, protocol);
     return NNG_OK;
 }
@@ -393,7 +415,7 @@ int nng_send(nng_socket_t *sock, nng_msg_t *msg, int flags) {
         n = collect_peers(id, NNG_PROTO_SUB0, peers, MAX_SOCKETS);
         for (int i = 0; i < n; i++) {
             if (sub_accepts(peers[i], msg))
-                deliver_copy(peers[i], msg);  /* best-effort: drop on full */
+                deliver_copy(id, peers[i], msg);  /* best-effort: drop on full */
         }
         break;
 
@@ -403,32 +425,29 @@ int nng_send(nng_socket_t *sock, nng_msg_t *msg, int flags) {
         if (n == 0) { rv = NNG_ENOTSUP; break; }
         int idx = sock_state[id].rr_idx;
         if (idx < 0 || idx >= n) idx = 0;
-        rv = deliver_copy(peers[idx], msg);
+        rv = deliver_copy(id, peers[idx], msg);
         sock_state[id].rr_idx = (idx + 1 >= n) ? 0 : idx + 1;
         break;
     }
 
-    /* REQ: round-robin to one REP; REP records the return address */
+    /* REQ: round-robin to one REP */
     case NNG_PROTO_REQ0: {
         n = collect_peers(id, NNG_PROTO_REP0, peers, MAX_SOCKETS);
         if (n == 0) { rv = NNG_ENOTSUP; break; }
         int idx = sock_state[id].rr_idx;
         if (idx < 0 || idx >= n) idx = 0;
-        int rep_id = peers[idx];
-        rv = deliver_copy(rep_id, msg);
-        if (rv == NNG_OK) {
-            sock_state[rep_id].reply_src = id;
+        rv = deliver_copy(id, peers[idx], msg);
+        if (rv == NNG_OK)
             sock_state[id].rr_idx = (idx + 1 >= n) ? 0 : idx + 1;
-        }
         break;
     }
 
-    /* REP: deliver reply back to the REQ that issued the request */
+    /* REP: answer the request that this socket received last */
     case NNG_PROTO_REP0: {
-        int req_id = sock_state[id].reply_src;
-        if (req_id < 0 || !socket_valid(req_id)) { rv = NNG_ENOTSUP; break; }
-        rv = deliver_copy(req_id, msg);
-        sock_state[id].reply_src = -1;
+        socket_ref_t req = sock_state[id].answer_to;
+        sock_state[id].answer_to = NO_SOCKET;
+        if (!socket_ref_valid(req)) { rv = NNG_ENOTSUP; break; }
+        rv = deliver_copy(id, req.id, msg);
         break;
     }
 
@@ -436,36 +455,32 @@ int nng_send(nng_socket_t *sock, nng_msg_t *msg, int flags) {
     case NNG_PROTO_BUS0:
         n = collect_peers(id, NNG_PROTO_BUS0, peers, MAX_SOCKETS);
         for (int i = 0; i < n; i++)
-            deliver_copy(peers[i], msg);
+            deliver_copy(id, peers[i], msg);
         break;
 
     /* SURVEYOR: broadcast to all RESPONDENTs; arm the survey timer */
     case NNG_PROTO_SURVEYOR0: {
         n = collect_peers(id, NNG_PROTO_RESPONDENT0, peers, MAX_SOCKETS);
         if (n == 0) { rv = NNG_ENOTSUP; break; }
-        for (int i = 0; i < n; i++) {
-            if (deliver_copy(peers[i], msg) == NNG_OK)
-                sock_state[peers[i]].respondent_src = id;
-        }
+        for (int i = 0; i < n; i++)
+            deliver_copy(id, peers[i], msg);
         sock_state[id].survey_active  = true;
         sock_state[id].survey_deadline =
             hw_get_jiffies() + SURVEYOR_TIMEOUT_TICKS;
         break;
     }
 
-    /* RESPONDENT: reply to the surveyor if the survey is still open */
+    /* RESPONDENT: answer the survey that this socket received last, if it is
+     * still open */
     case NNG_PROTO_RESPONDENT0: {
-        int surveyor_id = sock_state[id].respondent_src;
-        if (surveyor_id < 0 || !socket_valid(surveyor_id)) {
-            rv = NNG_ENOTSUP; break;
-        }
-        if (!sock_state[surveyor_id].survey_active ||
-            hw_get_jiffies() > sock_state[surveyor_id].survey_deadline) {
-            sock_state[id].respondent_src = -1;
+        socket_ref_t surveyor = sock_state[id].answer_to;
+        sock_state[id].answer_to = NO_SOCKET;
+        if (!socket_ref_valid(surveyor)) { rv = NNG_ENOTSUP; break; }
+        if (!sock_state[surveyor.id].survey_active ||
+            hw_get_jiffies() > sock_state[surveyor.id].survey_deadline) {
             rv = NNG_ETIMEDOUT; break;
         }
-        rv = deliver_copy(surveyor_id, msg);
-        sock_state[id].respondent_src = -1;
+        rv = deliver_copy(id, surveyor.id, msg);
         break;
     }
 
@@ -473,7 +488,7 @@ int nng_send(nng_socket_t *sock, nng_msg_t *msg, int flags) {
     case NNG_PROTO_PAIR1: {
         n = collect_peers(id, NNG_PROTO_PAIR1, peers, MAX_SOCKETS);
         if (n == 0) { rv = NNG_ENOTSUP; break; }
-        rv = deliver_copy(peers[0], msg);
+        rv = deliver_copy(id, peers[0], msg);
         break;
     }
 
@@ -511,6 +526,7 @@ int nng_recv(nng_socket_t *sock, nng_msg_t **msgp, int flags) {
 
     *msgp = q->messages[q->head];
     q->messages[q->head] = NULL;
+    sock_state[id].answer_to = q->senders[q->head];
     q->head = (q->head + 1) & (MAX_QUEUED_MSGS - 1);
     q->count--;
     return NNG_OK;
