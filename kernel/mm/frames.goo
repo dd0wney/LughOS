@@ -1,0 +1,89 @@
+// The page frame allocator: which 4 KB frames of RAM are in use. See
+// include/memory.h for the pool and for the functions that C calls.
+//
+// C gives the limits of the pool to the init, which works once. Until then the
+// pool has no frames: an allocation gives 0, a free is refused, and the count
+// is 0.
+//
+// What this file does not do:
+//   - Clear a frame. The next owner can read what the last one wrote, and the
+//     first owner can read what the boot loader left. Today only the boot tests
+//     take frames. Code that gives a frame to a user program must clear it.
+//   - Protect the pool from interrupts. If a handler takes a frame while other
+//     code does, both can get the same one.
+package frames
+
+const (
+	frameSize = 4096 // MM_FRAME_SIZE
+	maxFrames = 512  // MM_FRAME_POOL_MAX. Limits every index, also if the count is damaged
+
+	logInfo    = 1
+	logWarning = 2
+	logError   = 3
+)
+
+type pool struct {
+	used  [maxFrames / 32]uint32 // bit b of word w: frame w*32+b is in use
+	start uint32
+	count uint32 // 0 until the init is done
+}
+
+// Goo makes the pool visible to C, so the build refuses any other object that
+// uses it: see scripts/check_private_data.py.
+var frame_pool pool
+
+extern "C" func log_message(level int32, format string, args ...any)
+
+// frame_allocator_init makes [start, end) the pool. It works once: with another
+// start, each bit would mean another frame, and frames in use could be given out
+// again. No frame can have the address 0, because alloc_frame returns 0 when it
+// has none.
+func frame_allocator_init(start uint32, end uint32) {
+	if frame_pool.count != 0 {
+		log_message(logError, "Frame allocator: second init refused, pool unchanged\n")
+		return
+	}
+	if start == 0 || end <= start || (start|end)%frameSize != 0 || (end-start)/frameSize > maxFrames {
+		log_message(logError, "Frame allocator: init refused, bad range 0x%X to 0x%X\n", start, end)
+		return
+	}
+	frame_pool.start = start
+	frame_pool.count = (end - start) / frameSize
+	log_message(logInfo, "Frame allocator: %u frames x %u bytes starting at 0x%X\n", frame_pool.count, uint32(frameSize), start)
+}
+
+func alloc_frame() uint32 {
+	for i := uint32(0); i < frame_pool.count && i < maxFrames; i++ {
+		if (frame_pool.used[i/32]>>(i%32))&1 == 0 {
+			frame_pool.used[i/32] |= 1 << (i % 32)
+			return frame_pool.start + i*frameSize
+		}
+	}
+	log_message(logError, "alloc_frame: no free frame (%u in the pool)\n", frame_pool.count)
+	return 0
+}
+
+func free_frame(addr uint32) {
+	// Below the pool, the subtraction wraps to an index far above the count.
+	i := (addr - frame_pool.start) / frameSize
+	if addr%frameSize != 0 || i >= frame_pool.count || i >= maxFrames {
+		log_message(logWarning, "free_frame: 0x%X is not a frame of the pool\n", addr)
+		return
+	}
+	if (frame_pool.used[i/32]>>(i%32))&1 == 0 {
+		log_message(logWarning, "free_frame: double free at 0x%X\n", addr)
+		return
+	}
+	frame_pool.used[i/32] &^= 1 << (i % 32)
+}
+
+// frame_count_free reads the bitmap, so no counter can disagree with it.
+func frame_count_free() uint32 {
+	free := uint32(0)
+	for i := uint32(0); i < frame_pool.count && i < maxFrames; i++ {
+		if (frame_pool.used[i/32]>>(i%32))&1 == 0 {
+			free++
+		}
+	}
+	return free
+}

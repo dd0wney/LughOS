@@ -108,7 +108,7 @@ RISCV_GOOD = """\
 [00000000] IPC enforcement tests: 7/7 passed
 [00000000] Task caps tests: 3/3 passed
 [00000000] Task run tests: skipped (no context switch)
-[00000000] Frame allocator tests: 3/3 passed
+[00000000] Frame allocator tests: 5/5 passed
 [00000000] Message queue tests: 4/4 passed
 [00000000] Ring buffer tests: 2/2 passed
 [00000000] Domain matrix tests: 2/2 passed
@@ -139,7 +139,7 @@ RISCV_CASES = [
         "Auditor test: record emitted",
         "IPC enforcement tests: 7/7 passed",
         "Task caps tests: 3/3 passed",
-        "Frame allocator tests: 3/3 passed",
+        "Frame allocator tests: 5/5 passed",
         "Message queue tests: 4/4 passed",
         "Ring buffer tests: 2/2 passed",
         "Domain matrix tests: 2/2 passed",

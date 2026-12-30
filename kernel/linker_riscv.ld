@@ -61,4 +61,5 @@ SECTIONS
 	}
 
 	PROVIDE(_kernel_end = .);
+	ASSERT(. <= mm_frame_pool_start, "the kernel reaches into the frame pool")
 }

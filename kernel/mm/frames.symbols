@@ -1,0 +1,2 @@
+# Symbols that kernel/mm/frames.goo can use. See scripts/check_symbols.py.
+log_message

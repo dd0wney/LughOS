@@ -43,5 +43,12 @@ SECTIONS {
         PROVIDE(_bss_end = .);
     } :bss
 
+    /* The linker puts a section that this script does not name after the last
+     * section of the same kind. This empty one comes after all of them, so the
+     * end of the kernel includes them. */
+    .last : { . = .; } :bss
+
     PROVIDE(_kernel_end = .);
+    ASSERT(. <= _stacks_start, "the kernel reaches into the stacks of boot_arm.S")
+    ASSERT(_stacks_end <= mm_frame_pool_start, "the stacks reach into the frame pool")
 }

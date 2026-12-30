@@ -785,9 +785,29 @@ static void test_task_run(void) {
 #endif
 }
 
-/* ── test_frame_allocator (Phase 3 B1) ─────────────────────────────
- * Exercises alloc/free/reuse semantics and bookkeeping. The B2/B3 MMU
- * commits depend on these primitives behaving correctly under load. */
+/* Takes every frame, writes to it, and gives it back. Returns how many frames
+ * kept their own data, or 0 if it did not get exactly the frames of the pool. */
+static uint32_t write_every_frame(void) {
+    uint32_t taken = 0u, kept = 0u, frame;
+    while (taken <= MM_FRAME_POOL_FRAMES && (frame = alloc_frame()) != 0u) {
+        if (frame < MM_FRAME_POOL_START || frame >= MM_FRAME_POOL_END) return 0u;
+        volatile uint32_t *words = (volatile uint32_t *)(uintptr_t)frame;
+        words[0] = frame;
+        words[MM_FRAME_SIZE / sizeof(uint32_t) - 1u] = ~frame;
+        taken++;
+    }
+    /* Only now, so that two addresses of the same RAM do not pass. */
+    for (frame = MM_FRAME_POOL_START; frame < MM_FRAME_POOL_END; frame += MM_FRAME_SIZE) {
+        const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)frame;
+        if (words[0] == frame && words[MM_FRAME_SIZE / sizeof(uint32_t) - 1u] == ~frame) kept++;
+        free_frame(frame);
+    }
+    return taken == MM_FRAME_POOL_FRAMES ? kept : 0u;
+}
+
+/* ── test_frame_allocator ──────────────────────────────────────────
+ * Pins the behaviour of kernel/mm/frames.goo. The host test has the rest:
+ * tests/host/test_frames.c. */
 void test_frame_allocator(void) {
     log_message(LOG_INFO, "Testing page frame allocator...\n");
     int pass = 0;
@@ -826,7 +846,7 @@ void test_frame_allocator(void) {
     free_frame(f1);
     free_frame(f1);                /* double-free, should be ignored */
     free_frame(0xDEADBEE0u);       /* out of pool */
-    free_frame(0x00200001u);       /* misaligned */
+    free_frame(f3 + 1u);           /* misaligned, in a frame in use */
     if (frame_count_free() == saved_free + 1u) {
         log_message(LOG_INFO,
             "Frame test 3 PASS: defensive free correctly ignored bad inputs\n");
@@ -837,10 +857,29 @@ void test_frame_allocator(void) {
             frame_count_free(), saved_free + 1u);
     }
 
-    /* Clean up so subsequent code starts from a known free count */
+    /* Subtest 4: a second init cannot move the pool while frames are in use */
+    saved_free = frame_count_free();
+    frame_allocator_init(MM_FRAME_POOL_START + MM_FRAME_SIZE, MM_FRAME_POOL_END);
+    if (frame_count_free() == saved_free) {
+        log_message(LOG_INFO, "Frame test 4 PASS: second init refused\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Frame test 4 FAIL: free count %u -> %u\n",
+            saved_free, frame_count_free());
+    }
+
+    /* Subtest 5: every frame is RAM. Needs all frames, so return ours first */
     free_frame(f3);
     free_frame(f4);
-    log_message(LOG_INFO, "Frame allocator tests: %d/3 passed\n", pass);
+    uint32_t kept = write_every_frame();
+    if (kept == MM_FRAME_POOL_FRAMES && frame_count_free() == MM_FRAME_POOL_FRAMES) {
+        log_message(LOG_INFO, "Frame test 5 PASS: %u frames kept their data\n", kept);
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Frame test 5 FAIL: %u of %u frames kept their data, %u free\n",
+            kept, (unsigned int)MM_FRAME_POOL_FRAMES, frame_count_free());
+    }
+    log_message(LOG_INFO, "Frame allocator tests: %d/5 passed\n", pass);
 }
 
 /* ── test_message_queue ────────────────────────────────────────────
@@ -2442,6 +2481,13 @@ static void test_workflow(void) {
 }
 #endif /* !LUGH_CAPTURE_BUILD */
 
+/* The linker scripts cannot read include/memory.h, and they check that the
+ * kernel ends below this address. */
+#define AS_TEXT(value) #value
+#define VALUE_AS_TEXT(macro) AS_TEXT(macro)
+__asm__(".global mm_frame_pool_start\n"
+        ".set mm_frame_pool_start, " VALUE_AS_TEXT(MM_FRAME_POOL_START) "\n");
+
 /**
  * @brief Initialize the kernel and its subsystems
  * 
@@ -2483,8 +2529,7 @@ void kmain(void) {
      * storage_backend(), and that returns NULL until this runs. */
     storage_init();
 
-    // Page frame allocator (Phase 3 B1) — foundation for MMU work in B2/B3/B4.
-    frame_allocator_init();
+    frame_allocator_init(MM_FRAME_POOL_START, MM_FRAME_POOL_END);
 
     // Initialize crypto subsystem (depends on memory and security)
     crypto_init();
