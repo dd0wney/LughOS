@@ -281,8 +281,13 @@ def audit_faults(audit, task, expected, min_ticks):
 
 
 def build(arch, tree):
+    env = dict(os.environ)
+    # The copy does not hold .toolchain, because the compiler is large.
+    pinned = os.path.abspath(".toolchain/goo/bin/goo")
+    if os.path.exists(pinned):
+        env.setdefault("GOO", pinned)
     result = subprocess.run(["make", arch], cwd=tree, capture_output=True, text=True,
-                            check=False)
+                            check=False, env=env)
     if result.returncode != 0:
         raise RuntimeError(f"build failed: {result.stderr[-500:]}")
 

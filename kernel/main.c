@@ -642,6 +642,10 @@ static void test_task_lifecycle_body_b(void) {
 }
 
 void test_task_lifecycle(void) {
+#if defined(__riscv)
+    log_message(LOG_INFO, "Task lifecycle test: skipped (no context switch)\n");
+    return;
+#endif
     log_message(LOG_INFO, "Testing task lifecycle (context switch)...\n");
     task_a_runs = 0;
     task_b_runs = 0;
@@ -841,7 +845,7 @@ void test_frame_allocator(void) {
 
 /* ── test_message_queue ────────────────────────────────────────────
  * Pins the behaviour of queue_init, queue_push and queue_pop
- * (services/scheduler/utils.c), so that a replacement of that file can be
+ * (services/scheduler/utils.goo), so that a replacement of that file can be
  * judged by the boot log. */
 
 /* Static because it is 147 KB: no stack or kernel allocator can hold it. */

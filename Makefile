@@ -40,6 +40,11 @@ else
   ARM_CC = arm-none-eabi-gcc
   ARM_LD = arm-none-eabi-ld
 endif
+
+# Goo compiler for the services in *.goo. scripts/fetch_goo.sh installs the
+# pinned version in .toolchain, which comes before any goo on the PATH.
+GOO ?= $(firstword $(wildcard .toolchain/goo/bin/goo) goo)
+
 # Architecture detection flags
 X86_ARCH_FLAGS = -D__i386__
 ARM_ARCH_FLAGS = -D__arm__
@@ -60,7 +65,12 @@ X86_CFLAGS = $(COMMON_CFLAGS) $(X86_ARCH_FLAGS)
 # the ARM926 doesn't have.
 ARM_CFLAGS = $(COMMON_CFLAGS) $(ARM_ARCH_FLAGS) -mcpu=arm926ej-s -marm -mfloat-abi=soft
 # Disable conversion warnings for RISC-V due to pointer size differences
-RISCV_CFLAGS = $(COMMON_CFLAGS) $(RISCV_ARCH_FLAGS) -Wno-conversion
+# lp64: a Goo object passes nothing in floating-point registers, and the linker
+# refuses to mix it with the default ABI of the compiler (lp64d).
+# -march: the same instructions as the Goo target. Without it the compiler of
+# Ubuntu 26.04 uses the RVA23 profile, and QEMU's default CPU stops at the first
+# instruction that it does not have.
+RISCV_CFLAGS = $(COMMON_CFLAGS) $(RISCV_ARCH_FLAGS) -Wno-conversion -march=rv64imac_zicsr_zifencei -mabi=lp64
 # commented out for the time being -fstack-protector-strong
 # Comment out for now as it's incompatible with our cross-compiler
 # LIBS = lib/nng/lib/libnng.a
@@ -102,7 +112,9 @@ RISCV_SPECIFIC_SRC = kernel/arch/riscv/init.c kernel/arch/riscv/syscall_handler.
 
 KERNEL_SRC = $(KERNEL_COMMON_SRC)
 
-SCHEDULER_SRC = services/scheduler/round_robin.c services/scheduler/utils.c
+SCHEDULER_SRC = services/scheduler/round_robin.c
+# Each .goo file has a .symbols file beside it: see scripts/check_symbols.py.
+GOO_SRC = services/scheduler/utils.goo
 STORAGE_SRC = services/storage/storage.c services/storage/transactions.c
 UPDATE_SRC = services/update/update.c services/update/sandbox.c
 AUDITOR_SRC = services/auditor/exporter.c kernel/ring_buffer.c
@@ -133,13 +145,13 @@ USER_ARM_OBJS = $(USER_LIB_SRC:.c=.user.arm.o) $(USER_TEST_SRC:.c=.user.arm.o) $
 USER_RISCV_OBJS = $(USER_LIB_SRC:.c=.user.riscv.o) $(USER_TEST_SRC:.c=.user.riscv.o) $(USER_RISCV_BOOT_SRC:.S=.user.riscv.o) $(USER_RISCV_SYSCALL_SRC:.S=.user.riscv.o)
 
 X86_OBJS = $(KERNEL_SRC:.c=.x86.o) $(X86_SPECIFIC_SRC:.c=.x86.o) $(SCHEDULER_SRC:.c=.x86.o) $(STORAGE_SRC:.c=.x86.o) \
-           $(UPDATE_SRC:.c=.x86.o) $(AUDITOR_SRC:.c=.x86.o) $(WORKFLOW_SRC:.c=.x86.o) \
+           $(UPDATE_SRC:.c=.x86.o) $(AUDITOR_SRC:.c=.x86.o) $(WORKFLOW_SRC:.c=.x86.o) $(GOO_SRC:.goo=.x86.o) \
            $(X86_BOOT_SRC:.S=.x86.o) $(X86_SYSCALL_SRC:.S=.x86.o) $(SYSCALL_SRC:.c=.x86.o)
 ARM_OBJS = $(KERNEL_SRC:.c=.arm.o) $(ARM_SPECIFIC_SRC:.c=.arm.o) $(SCHEDULER_SRC:.c=.arm.o) $(STORAGE_SRC:.c=.arm.o) \
-           $(UPDATE_SRC:.c=.arm.o) $(AUDITOR_SRC:.c=.arm.o) $(WORKFLOW_SRC:.c=.arm.o) \
+           $(UPDATE_SRC:.c=.arm.o) $(AUDITOR_SRC:.c=.arm.o) $(WORKFLOW_SRC:.c=.arm.o) $(GOO_SRC:.goo=.arm.o) \
            $(ARM_BOOT_SRC:.S=.arm.o) $(ARM_SYSCALL_SRC:.S=.arm.o) $(SYSCALL_SRC:.c=.arm.o)
 RISCV_OBJS = $(KERNEL_SRC:.c=.riscv.o) $(RISCV_SPECIFIC_SRC:.c=.riscv.o) $(SCHEDULER_SRC:.c=.riscv.o) $(STORAGE_SRC:.c=.riscv.o) \
-           $(UPDATE_SRC:.c=.riscv.o) $(AUDITOR_SRC:.c=.riscv.o) $(WORKFLOW_SRC:.c=.riscv.o) \
+           $(UPDATE_SRC:.c=.riscv.o) $(AUDITOR_SRC:.c=.riscv.o) $(WORKFLOW_SRC:.c=.riscv.o) $(GOO_SRC:.goo=.riscv.o) \
            $(RISCV_BOOT_SRC:.S=.riscv.o) $(RISCV_SYSCALL_SRC:.S=.riscv.o) $(SYSCALL_SRC:.c=.riscv.o)
 
 # Capture builds: only kernel/main.c has a -DLUGH_CAPTURE_BUILD variant.
@@ -187,10 +199,14 @@ endif
 # was only as good as the last full rebuild.
 #
 # The `-` prefix keeps the first build (no .d files yet) quiet.
+#
+# Goo writes no .d file. One beside a .goo file is from the C file that it
+# replaced, and it would stop the build because that file is gone.
 ALL_DEP_FILES = $(X86_OBJS:.o=.d) $(ARM_OBJS:.o=.d) $(RISCV_OBJS:.o=.d) \
                 $(USER_X86_OBJS:.o=.d) $(USER_ARM_OBJS:.o=.d) $(USER_RISCV_OBJS:.o=.d) \
                 kernel/main.capture.x86.d kernel/main.capture.arm.d
--include $(ALL_DEP_FILES)
+GOO_DEP_FILES = $(foreach arch,x86 arm riscv,$(GOO_SRC:.goo=.$(arch).d))
+-include $(filter-out $(GOO_DEP_FILES),$(ALL_DEP_FILES))
 
 all: $(ALL_TARGETS)
 	@if [ -z "$(ALL_TARGETS)" ]; then \
@@ -327,6 +343,37 @@ $(RISCV_BIN): $(RISCV_OBJS) $(RISCV_USER_OBJ)
 %.riscv.o: %.S
 	./scripts/fix_toolchain_paths.sh $(RISCV_CC) $(RISCV_CFLAGS) -c $< -o $@
 
+# Services in Goo. The object is checked where it is made, so a kernel cannot
+# link one that needs an allocator or a panic function. .DELETE_ON_ERROR
+# removes a refused object, or the next make would find it and link it.
+.DELETE_ON_ERROR:
+
+GOO_DEPS = scripts/check_symbols.py build/goo.sha256
+
+%.x86.o: %.goo %.symbols $(GOO_DEPS)
+	$(GOO) build --target i386-unknown-none-elf -O 2 -o $@ $<
+	@./scripts/fix_toolchain_paths.sh python3 scripts/check_symbols.py --nm i686-elf-nm --allow $*.symbols $@
+
+%.arm.o: %.goo %.symbols $(GOO_DEPS)
+	$(GOO) build --target armv5te-none-eabi -O 2 -o $@ $<
+	@python3 scripts/check_symbols.py --nm arm-none-eabi-nm --allow $*.symbols $@
+
+%.riscv.o: %.goo %.symbols $(GOO_DEPS)
+	$(GOO) build --target riscv64-unknown-none-elf -O 2 -o $@ $<
+	@python3 scripts/check_symbols.py --nm riscv64-linux-gnu-nm --allow $*.symbols $@
+
+# The hash of the compiler, written only when it changes. What the check proves
+# depends on the compiler, so another one must make the objects again.
+build/goo.sha256: FORCE
+	@goo=$$(command -v $(GOO)) || { \
+		echo "Error: no Goo compiler ($(GOO)). Run scripts/fetch_goo.sh, or set GOO=<path>"; \
+		exit 1; \
+	}; \
+	hash=$$(sha256sum < "$$goo") && mkdir -p build && \
+	{ [ "$$(cat $@ 2>/dev/null)" = "$$hash" ] || echo "$$hash" > $@; }
+
+FORCE:
+
 # User-space object compilation
 %.user.x86.o: %.c
 	./scripts/fix_toolchain_paths.sh $(X86_CC) $(X86_CFLAGS) -I. -Iuser/lib -c $< -o $@
@@ -415,16 +462,18 @@ security-check:
 	@echo "Running static analysis with cppcheck..."
 	@$(MAKE) analyze
 
-# Kernel code that needs no hardware, on the build machine with sanitizers.
-HOST_CC ?= clang
-host-test:
+# Kernel code that needs no hardware, on the build machine. The test links the
+# object of the x86 kernel, so it tests the code that the kernel runs. An
+# x86-64 Linux runs the i386 program directly.
+host-test: services/scheduler/utils.x86.o
+	python3 scripts/test_check_symbols.py
 	@mkdir -p build/host
-	$(HOST_CC) -std=gnu11 -O1 -g -Wall -Wextra -Werror \
-		-fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude \
-		tests/host/test_queue.c services/scheduler/utils.c -o build/host/test_queue
+	./scripts/fix_toolchain_paths.sh $(X86_CC) -std=gnu11 -O1 -g -Wall -Wextra -Werror \
+		-ffreestanding -nostdlib -static -Itests/host/i386 -Iinclude \
+		tests/host/test_queue.c tests/host/i386/runtime.c $< -lgcc -o build/host/test_queue
 	./build/host/test_queue
 
-test: host-test $(ALL_TARGETS)
+test: $(if $(filter 1,$(X86_TOOLCHAIN_AVAILABLE)),host-test) $(ALL_TARGETS)
 	@echo "Running tests for available architectures: $(ALL_TARGETS)"
 	@mkdir -p test-logs
 	@./scripts/run_tests.sh
@@ -439,7 +488,7 @@ ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
 	@python3 scripts/test_user_isolation.py arm
 endif
 ifeq ($(RISCV_TOOLCHAIN_AVAILABLE),1)
-	@./scripts/run_unit_tests.sh riscv || [ $$? -eq 2 ]  # 2 = not exercised
+	@./scripts/run_unit_tests.sh riscv || [ $$? -eq 2 ]  # 2 = partial
 endif
 	@echo "Tests completed, see test-logs/ directory for details"
 
@@ -447,4 +496,4 @@ endif
 ci: clean $(ALL_TARGETS) test analyze security-check
 	@echo "CI pipeline completed successfully"
 
-.PHONY: all x86 arm riscv capture-x86 capture-arm capture-guard clean run debug analyze security-check host-test test ci
+.PHONY: all x86 arm riscv FORCE capture-x86 capture-arm capture-guard clean run debug analyze security-check host-test test ci

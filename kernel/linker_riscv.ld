@@ -22,6 +22,10 @@ SECTIONS
 		PROVIDE(_text_end = .);
 	}
 
+	/* The firmware jumps to the first byte of the kernel. With other code
+	 * there, the kernel does not start and prints nothing. */
+	ASSERT(_start == _text_start, "_start must be the first code of the kernel")
+
 	.rodata : ALIGN(4K)
 	{
 		PROVIDE(_rodata_start = .);

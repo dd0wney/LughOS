@@ -75,13 +75,14 @@ always returns a non-zero status. Any boot check judged on that status
 cannot pass. `run_tests.sh` and `run_unit_tests.sh` both search the serial
 log for a required marker and for forbidden patterns instead.
 
-### RISC-V is built but not booted
+### RISC-V boots, but not to the end
 
-`run_unit_tests.sh riscv` reports "not exercised" and does not fail. The
-kernel builds, and OpenSBI hands control to it, but its console emits empty
-`[LOG]` records and it never reaches the test groups. When that is
-repaired, delete the `riscv` branch in `run_unit_tests.sh` so it falls
-through to the same output check as the others.
+`run_unit_tests.sh riscv` exits 2, which the summary shows as "partial". The
+kernel must reach `_start` and pass every test before the second user pointer
+test, where it stops: that test writes to memory that the RISC-V board does not
+have. A failure before that point fails the job. When the kernel gets further,
+delete the RISC-V list in `check_boot_log.sh` and the exit 2 in
+`run_unit_tests.sh`, so that the same output check as for the others applies.
 
 ### Caller-supplied values never reach a shell directly
 
