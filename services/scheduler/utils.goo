@@ -9,8 +9,8 @@
 package scheduler
 
 const (
-	maxQueueSize = 1024 // MAX_QUEUE_SIZE
-	maxMsgSize   = 128  // MAX_MSG_SIZE
+	maxQueueSize = 64  // MAX_QUEUE_SIZE
+	maxMsgSize   = 128 // MAX_MSG_SIZE
 	messageSize  = 16 + maxMsgSize
 
 	logWarning = 2 // LOG_WARNING

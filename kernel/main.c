@@ -59,7 +59,7 @@ void test_nng(void) {
     
     // Create a socket
     nng_socket_t socket;
-    int rv = nng_socket_create(&socket, NNG_PROTO_PUB0);
+    int rv = nng_socket_create(&socket, NNG_PROTO_PUB0, 0u);
     if (rv != NNG_OK) {
         log_message(LOG_ERROR, "Failed to create socket: %d\n", rv);
         return;
@@ -154,7 +154,7 @@ void test_energy_grid_alert(void) {
         
         // Test secure message transfer via NNG
         nng_socket_t socket;
-        int rv = nng_socket_create(&socket, NNG_PROTO_PUB0);
+        int rv = nng_socket_create(&socket, NNG_PROTO_PUB0, 0u);
         if (rv != NNG_OK) {
             log_message(LOG_ERROR, "Failed to create socket for grid alert: %d\n", rv);
             return;
@@ -803,23 +803,27 @@ static int interrupts_enabled(void) {
 }
 #endif
 
+#if !defined(__riscv)
+/* A task that ended and has a stack, or NULL. Only 8 tasks have a stack, so a
+ * test must use one again. */
+static task_t *ended_task(void) {
+    task_t *t = task_table();
+    for (int left = task_table_count(); left > 0; left--, t++) {
+        if (t->state == (uint64_t)TASK_TERMINATED && t->kernel_stack_top != 0u) return t;
+    }
+    return NULL;
+}
+#endif
 static void test_task_run(void) {
 #if defined(__riscv)
     log_message(LOG_INFO, "Task run tests: skipped (no context switch)\n");
 #else
     int pass = 0;
     task_t* self = current_task;
-    /* Use the stack of a task that ended, because only 8 tasks have one. */
-    task_t* t = task_table();
-    int left = task_table_count();
-    while (left > 0 && (t->state != (uint64_t)TASK_TERMINATED ||
-                        t->kernel_stack_top == 0u)) {
-        t++;
-        left--;
-    }
+    task_t* t = ended_task();
 
     int before = interrupts_enabled();
-    int rv = (left > 0) ? task_run(t, test_task_run_body) : -2;
+    int rv = (t != NULL) ? task_run(t, test_task_run_body) : -2;
     int after = interrupts_enabled();
     if (rv == 0 && t->state == (uint64_t)TASK_TERMINATED && current_task == self &&
         self->state == (uint64_t)TASK_RUNNING) {
@@ -949,7 +953,8 @@ void test_frame_allocator(void) {
  * (services/scheduler/utils.goo), so that a replacement of that file can be
  * judged by the boot log. */
 
-/* Static because it is 147 KB: no stack or kernel allocator can hold it. */
+/* Static because it is 9 KB: too large for the kernel allocator, and too much
+ * of a kernel stack. */
 static priority_queue_t test_queue;
 
 static void make_queue_message(message_t *msg, uint32_t priority,
@@ -1408,12 +1413,12 @@ static void test_message_transport(void) {
         nng_msg_t *good = NULL;
         int damaged_rc;
         int good_rc;
-        int rc = nng_socket_create(&raw, NNG_PROTO_PUSH0);
+        int rc = nng_socket_create(&raw, NNG_PROTO_PUSH0, 0u);
         /* The channel takes the socket slot that this frees, which is the
          * only way to name the socket of a channel from outside ipc.c. */
         int rx;
         int slot;
-        rc |= nng_socket_create(&rx_socket, NNG_PROTO_PULL0);
+        rc |= nng_socket_create(&rx_socket, NNG_PROTO_PULL0, 0u);
         slot = rx_socket.id;
         rc |= nng_socket_close(&rx_socket);
         rx = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PULL0);
@@ -1445,6 +1450,130 @@ static void test_message_transport(void) {
     }
 
     log_message(LOG_INFO, "Message transport tests: %d/3 passed\n", pass);
+}
+
+/* ── Message limit tests ──────────────────────────────────────────
+ *
+ * The two measurements of issue #26, with tasks in different domains: a flood
+ * from one domain must not stop the messages of others. */
+#if !defined(__riscv)
+#define FLOOD_INBOXES 4
+static int flood_out;        /* to FLOOD_INBOXES channels that nobody reads */
+static int service_out;      /* to a service that other domains also use */
+static int flood_accepted, service_accepted, limit_errors;
+static int urgent_rc;
+
+/* Send low messages until the kernel refuses one. */
+static int flood(int channel) {
+    message_t msg;
+    for (int sent = 0; sent < 100; sent++) {
+        make_queue_message(&msg, PRIORITY_LOW, OP_HEARTBEAT);
+        int rc = ipc_send(channel, &msg);
+        if (rc == 0) continue;
+        if (rc == -8) limit_errors++;
+        return sent;
+    }
+    return 100;
+}
+
+static void flood_body(void) {
+    flood_accepted   = flood(flood_out);
+    service_accepted = flood(service_out);
+    task_end_current(0);
+}
+
+static void urgent_body(void) {
+    message_t msg;
+    make_queue_message(&msg, PRIORITY_HIGH, OP_SCHEDULE);
+    urgent_rc = ipc_send(service_out, &msg);
+    task_end_current(0);
+}
+
+/* Run a task in the given domain. */
+static int run_in_domain(uint32_t domain, task_entry_fn body) {
+    task_t *t = ended_task();
+    if (t == NULL) return -2;
+    uint32_t own = t->domain;
+    t->domain = domain;
+    int rc = task_run(t, body);
+    t->domain = own;
+    return rc;
+}
+#endif
+
+static void test_message_limits(void) {
+#if defined(__riscv)
+    log_message(LOG_INFO, "Message limit tests: skipped (no context switch)\n");
+#else
+    int pass = 0;
+    int inbox[FLOOD_INBOXES];
+    log_message(LOG_INFO, "Testing message limits...\n");
+
+    int setup = 0;
+    flood_out = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PUSH0);
+    for (int i = 0; i < FLOOD_INBOXES; i++) {
+        inbox[i] = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PULL0);
+        setup |= ipc_connect(flood_out, inbox[i]);
+    }
+    service_out = ipc_create_channel(0, 0, CAP_ALL, NNG_PROTO_PUSH0);
+    int service = ipc_create_channel(0, 3, CAP_ALL, NNG_PROTO_PULL0);
+    setup |= ipc_connect(service_out, service);
+
+    /* Subtest 1: a flood from domain 1 stops at the limit of its places. */
+    setup |= run_in_domain(1u, flood_body);
+    if (setup == 0 && flood_accepted == 6 && service_accepted == 6 && limit_errors == 2) {
+        log_message(LOG_INFO, "Message limit test 1 PASS: the flood stopped after 6 messages\n");
+        pass++;
+    } else {
+        log_message(LOG_ERROR,
+            "Message limit test 1 FAIL: setup=%d accepted=%d and %d (expected 6), errors=%d\n",
+            setup, flood_accepted, service_accepted, limit_errors);
+    }
+
+    /* Subtest 2: an urgent message from domain 2 still gets to the service. */
+    {
+        message_t out;
+        int run = run_in_domain(2u, urgent_body);
+        int rc = ipc_recv(service, &out, true);
+        if (run == 0 && urgent_rc == 0 && rc == 0 && out.priority == PRIORITY_HIGH &&
+            out.operation == OP_SCHEDULE) {
+            log_message(LOG_INFO, "Message limit test 2 PASS: the urgent message came first\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR,
+                "Message limit test 2 FAIL: run=%d send=%d recv=%d priority=%u operation=0x%x\n",
+                run, urgent_rc, rc, out.priority, out.operation);
+        }
+        while (ipc_recv(service, &out, true) == 0) {}
+    }
+
+    /* Subtest 3: low, medium and high arrive as high, medium and low. */
+    {
+        message_t msg;
+        int rc = 0;
+        int in_order = 0;
+        for (uint32_t p = PRIORITY_LOW + 1u; p-- > PRIORITY_HIGH;) {
+            make_queue_message(&msg, p, OP_ADD_TASK);
+            rc |= ipc_send(service_out, &msg);
+        }
+        for (uint32_t p = PRIORITY_HIGH; p <= PRIORITY_LOW; p++) {
+            if (ipc_recv(service, &msg, true) == 0 && msg.priority == p) in_order++;
+        }
+        if (rc == 0 && in_order == 3) {
+            log_message(LOG_INFO, "Message limit test 3 PASS: high came before medium and low\n");
+            pass++;
+        } else {
+            log_message(LOG_ERROR, "Message limit test 3 FAIL: send=%d, %d of 3 in order\n",
+                        rc, in_order);
+        }
+    }
+
+    ipc_close_channel(service);
+    ipc_close_channel(service_out);
+    for (int i = 0; i < FLOOD_INBOXES; i++) ipc_close_channel(inbox[i]);
+    ipc_close_channel(flood_out);
+    log_message(LOG_INFO, "Message limit tests: %d/3 passed\n", pass);
+#endif
 }
 
 /* ── User pointer tests ───────────────────────────────────────────
@@ -1759,8 +1888,8 @@ void test_nng_patterns(void) {
     /* ── 1. PUB/SUB: topic prefix filtering ─────────────────────────── */
     {
         nng_socket_t pub, sub;
-        EXPECT(nng_socket_create(&pub, NNG_PROTO_PUB0) == NNG_OK, "pub create");
-        EXPECT(nng_socket_create(&sub, NNG_PROTO_SUB0) == NNG_OK, "sub create");
+        EXPECT(nng_socket_create(&pub, NNG_PROTO_PUB0, 0u) == NNG_OK, "pub create");
+        EXPECT(nng_socket_create(&sub, NNG_PROTO_SUB0, 0u) == NNG_OK, "sub create");
         EXPECT(nng_connect(&pub, &sub)               == NNG_OK, "pub->sub connect");
         EXPECT(nng_sub_subscribe(&sub, "GRID:", 5)   == NNG_OK, "sub subscribe GRID:");
 
@@ -1797,9 +1926,9 @@ void test_nng_patterns(void) {
     /* ── 2. PUSH/PULL: round-robin across two pullers ────────────────── */
     {
         nng_socket_t push, pull0, pull1;
-        EXPECT(nng_socket_create(&push,  NNG_PROTO_PUSH0) == NNG_OK, "push create");
-        EXPECT(nng_socket_create(&pull0, NNG_PROTO_PULL0) == NNG_OK, "pull0 create");
-        EXPECT(nng_socket_create(&pull1, NNG_PROTO_PULL0) == NNG_OK, "pull1 create");
+        EXPECT(nng_socket_create(&push,  NNG_PROTO_PUSH0, 0u) == NNG_OK, "push create");
+        EXPECT(nng_socket_create(&pull0, NNG_PROTO_PULL0, 0u) == NNG_OK, "pull0 create");
+        EXPECT(nng_socket_create(&pull1, NNG_PROTO_PULL0, 0u) == NNG_OK, "pull1 create");
         EXPECT(nng_connect(&push, &pull0) == NNG_OK, "push->pull0");
         EXPECT(nng_connect(&push, &pull1) == NNG_OK, "push->pull1");
 
@@ -1835,8 +1964,8 @@ void test_nng_patterns(void) {
     /* ── 3. REQ/REP: request-reply round-trip ────────────────────────── */
     {
         nng_socket_t req, rep;
-        EXPECT(nng_socket_create(&req, NNG_PROTO_REQ0) == NNG_OK, "req create");
-        EXPECT(nng_socket_create(&rep, NNG_PROTO_REP0) == NNG_OK, "rep create");
+        EXPECT(nng_socket_create(&req, NNG_PROTO_REQ0, 0u) == NNG_OK, "req create");
+        EXPECT(nng_socket_create(&rep, NNG_PROTO_REP0, 0u) == NNG_OK, "rep create");
         EXPECT(nng_connect(&req, &rep) == NNG_OK, "req->rep connect");
 
         rv = nng_msg_alloc(&msg, 0);
@@ -2815,6 +2944,7 @@ void kmain(void) {
     test_domain_matrix();
     test_sha256();
     test_message_transport();
+    test_message_limits();
     test_user_pointers();
     test_mmu_protection();
     test_fault_telemetry();

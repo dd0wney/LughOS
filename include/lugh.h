@@ -23,7 +23,7 @@ typedef __builtin_va_list va_list;
 #define OS_AUTHOR "Darragh Downey"
 #define MAX_TASKS 1024
 #define MAX_MSG_SIZE 128
-#define MAX_QUEUE_SIZE 1024
+#define MAX_QUEUE_SIZE 64
 #define MAX_OPERATIONS 0x200
 
 /* Architecture-specific constants */

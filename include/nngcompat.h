@@ -17,16 +17,14 @@
 typedef struct nng_msg {
     void    *body;
     size_t   body_len;
-    void    *header;
-    size_t   header_len;
-    uint32_t flags;
+    uint32_t priority;   /* msg_priority_t; PRIORITY_LOW in a new message */
     uint32_t checksum;
 } nng_msg_t;
 
 typedef struct nng_socket {
     int id;
     int protocol;
-    uint32_t flags;
+    uint32_t domain;     /* the domain that receives through this socket */
 } nng_socket_t;
 
 /* ── Error codes ──────────────────────────────────────────────── */
@@ -56,7 +54,8 @@ void nng_init(void);
 void nng_shutdown(void);
 
 /* ── Socket API ───────────────────────────────────────────────── */
-int nng_socket_create(nng_socket_t *sock, int protocol);
+/* domain must be less than MAX_DOMAINS. */
+int nng_socket_create(nng_socket_t *sock, int protocol, uint32_t domain);
 int nng_socket_close(nng_socket_t *sock);
 
 /* Create a logical pipe from src to dst.
@@ -72,7 +71,16 @@ int   nng_msg_len(const nng_msg_t *msg);
 void *nng_msg_body(const nng_msg_t *msg);
 
 /* ── Send / receive ───────────────────────────────────────────── */
-int nng_send(nng_socket_t *sock, nng_msg_t *msg, int flags);
+/* Each pair (domain of the current task, domain of the receiver) has 8 places
+ * for messages, and at most 6 of them hold messages that are not
+ * PRIORITY_HIGH. For each socket that lost a message because it had no free
+ * place, nng_send sets the bit 1 << id in *full, which can be NULL. PUSH and REQ
+ * give the message to the next receiver instead, and set the bits only if none
+ * has a place. nng_send returns NNG_ENOMEM if no receiver at all had one. It
+ * takes msg, unless it returns NNG_EINVAL. */
+int nng_send(nng_socket_t *sock, nng_msg_t *msg, uint32_t *full);
+/* Gives the message with the highest priority, and the oldest of those. It keeps
+ * its place until nng_msg_free. */
 int nng_recv(nng_socket_t *sock, nng_msg_t **msgp, int flags);
 
 /* ── SUB subscription management ─────────────────────────────── */
