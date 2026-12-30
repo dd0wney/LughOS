@@ -84,16 +84,22 @@ void  free_memory(void* ptr);
 #define KERNEL_WRITE    0x20
 #define KERNEL_EXEC     0x10
 
-/* ── Page frame allocator (Phase 3 B1) ─────────────────────────────
+/* ── Page frame allocator (kernel/mm/frames.goo) ───────────────────
  *
- * 4 KB frames carved from a static physical pool. Foundation for the
- * MMU work in B2 (x86 paging), B3 (ARM MMU enable), and B4 (real
- * map_user_space). NASA Power of Ten rule 5: pool size fixed at
- * compile time, no runtime growth.
+ * 4 KB frames from one fixed pool of RAM, for page tables and for the
+ * pages of user programs.
  *
- * alloc_frame returns the physical address of a free frame or 0 on
- * failure. free_frame returns a frame to the pool; defensive against
- * double-free / unaligned / out-of-range input (logs + returns).
+ * frame_allocator_init gives the pool its limits: [start, end), in whole
+ * frames, at most MM_FRAME_POOL_MAX. It works once. It refuses a bad range and every
+ * later call, and writes that to the log. Until it succeeds, the pool has
+ * no frames.
+ *
+ * alloc_frame returns the physical address of a free frame, or 0 if there
+ * is none. It does not clear the frame, which can hold the data of its last
+ * owner. Clear a frame before a user program can read it.
+ *
+ * free_frame refuses an address that is not a frame in use, and writes that
+ * to the log.
  */
 #define MM_FRAME_SIZE   4096u
 
@@ -108,6 +114,7 @@ void  free_memory(void* ptr);
 #define MM_FRAME_POOL_END   0x400000u
 #endif
 #define MM_FRAME_POOL_FRAMES ((MM_FRAME_POOL_END - MM_FRAME_POOL_START) / MM_FRAME_SIZE)
+#define MM_FRAME_POOL_MAX    512u   /* maxFrames in kernel/mm/frames.goo */
 
 _Static_assert(MM_FRAME_POOL_START < MM_FRAME_POOL_END &&
                MM_FRAME_POOL_START % MM_FRAME_SIZE == 0u &&
@@ -116,11 +123,13 @@ _Static_assert(MM_FRAME_POOL_START < MM_FRAME_POOL_END &&
 _Static_assert(MM_FRAME_POOL_END <= MM_USER_LOAD_BASE ||
                MM_FRAME_POOL_START >= MM_USER_REGION_END,
                "the frame pool overlaps the user program region");
+_Static_assert(MM_FRAME_POOL_FRAMES <= MM_FRAME_POOL_MAX,
+               "the frame pool has more frames than the allocator can hold");
 _Static_assert(MM_FRAME_POOL_END <= MM_HEAP_START ||
                MM_FRAME_POOL_START >= MM_HEAP_END,
                "the frame pool overlaps the kernel heap");
 
-void     frame_allocator_init(void);
+void     frame_allocator_init(uint32_t start, uint32_t end);
 uint32_t alloc_frame(void);
 void     free_frame(uint32_t phys_addr);
 uint32_t frame_count_free(void);

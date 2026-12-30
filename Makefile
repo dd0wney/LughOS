@@ -90,7 +90,6 @@ KERNEL_COMMON_SRC = \
   kernel/assert.c \
   kernel/mm/memory.c \
   kernel/mm/memory_utils.c \
-  kernel/mm/frames.c \
   kernel/mm/arm_mmu.c \
   kernel/fs/storage.c \
   kernel/ipc/ipc.c \
@@ -113,7 +112,8 @@ KERNEL_SRC = $(KERNEL_COMMON_SRC)
 
 SCHEDULER_SRC = services/scheduler/round_robin.c
 # Each .goo file has a .symbols file beside it: see scripts/check_symbols.py.
-GOO_SRC = services/scheduler/utils.goo kernel/ring_buffer.goo kernel/security/domain_graph.goo
+GOO_SRC = services/scheduler/utils.goo kernel/ring_buffer.goo kernel/security/domain_graph.goo \
+          kernel/mm/frames.goo
 STORAGE_SRC = services/storage/storage.c services/storage/transactions.c
 UPDATE_SRC = services/update/update.c services/update/sandbox.c
 AUDITOR_SRC = services/auditor/exporter.c
@@ -481,6 +481,7 @@ host-test: $(HOST_TESTS)
 	python3 scripts/test_check_private_data.py
 	@set -e; for test in $(HOST_TESTS); do echo "$$test"; ./$$test; done
 	@./build/host/test_domains seal_first
+	@./build/host/test_frames small_pool
 
 build/host/test_queue: services/scheduler/utils.x86.o
 build/host/test_ring: kernel/ring_buffer.x86.o
