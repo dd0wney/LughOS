@@ -1,6 +1,9 @@
 /* RISC-V Boot Code for LughOS */
 
-.section .text
+/* The firmware jumps to the lowest address of the kernel and not to the ELF
+ * entry point. linker_riscv.ld puts .text.boot there. In .text, the code of
+ * any object that links earlier would run in place of _start. */
+.section .text.boot, "ax"
 .global _start
 .global _riscv_boot
 
