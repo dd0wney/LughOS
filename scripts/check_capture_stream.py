@@ -17,12 +17,14 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from read_telemetry import MAGIC, RECORD_SIZE, TASK_PARENT_NONE, parse_record  # noqa: E402
+from read_telemetry import (  # noqa: E402
+    MAGIC, RECORD_SIZE, TASK_PARENT_NONE, _unpack_le32, parse_record)
 
 REC_TASK_CREATE = 4
 REC_DOMAIN_EDGE = 8
 REC_FAULT = 9
 REC_RING_DAMAGED = 11
+RING_CAPACITY = 256     # IPC_RING_CAPACITY in include/ring_buffer.h
 
 DEAD_OP = 0xDEAD0000
 CAFE_OP = 0xCAFE0000
@@ -67,10 +69,14 @@ def fingerprint(record):
     rather than pass as an edge that happens to look real.
 
     Any RING_DAMAGED counts too. Messages are missing from a stream with a real
-    one, so it is no training data.
+    one, so it is no training data. The self-test must show the damaged index:
+    without it the kernel reset the ring before it wrote the record.
     """
     if record["type"] == REC_RING_DAMAGED:
-        return "ring_damaged"
+        tail = _unpack_le32(bytes.fromhex(record["payload_hash"]), 0)
+        if max(record["checksum"], tail) >= RING_CAPACITY:
+            return "ring_damaged"
+        return "ring_damaged_without_index"
     if record["type"] == REC_DOMAIN_EDGE:
         return "domain_edge"
     if record["type"] != REC_FAULT:

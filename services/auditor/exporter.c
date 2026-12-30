@@ -584,8 +584,10 @@ void auditor_tick(void) {
         ipc_ring.overflow = 0;
     }
     if (ring_damaged(&ipc_ring)) {
+        /* Report first: the reset destroys the evidence. Without the reset the
+         * ring refuses every message from now on. */
         emit_ring_damaged_record(&ipc_ring);
-        ring_init(&ipc_ring);   /* or it refuses every message from now on */
+        ring_init(&ipc_ring);
     }
 
     message_t msg;

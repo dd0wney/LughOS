@@ -51,10 +51,10 @@ def domain_edge():
     return make_record(REC_DOMAIN_EDGE)
 
 
-def ring_damaged():
-    """3 messages refused, head = 256, tail = 7."""
+def ring_damaged(head=256, tail=7):
+    """A damaged ring that refused 3 messages."""
     return struct.pack(RECORD_FMT, MAGIC, VERSION, REC_RING_DAMAGED, 1000,
-        0, 0, 0, 0, 3, 256, struct.pack("<I", 7) + b"\x00" * 12)
+        0, 0, 0, 0, 3, head, struct.pack("<I", tail) + b"\x00" * 12)
 
 
 def task_create(task_id=1, parent=TASK_PARENT_NONE):
@@ -103,6 +103,15 @@ def test_domain_edge_fails_clean():
 def test_ring_damaged_fails_clean():
     # Messages are missing from such a stream, also if the damage was real.
     expect_rc(task_create() + ring_damaged(), "clean", 1)
+
+
+def test_damage_record_must_hold_the_damaged_index():
+    # The kernel resets the ring after the report. In the other order the
+    # record would hold two good indexes, and the evidence would be lost.
+    others = dead_fault() + cafe_fault() + domain_edge()
+    expect_rc(others + ring_damaged(head=0, tail=0xFFFFFFFF), "staged", 0)
+    expect_rc(others + ring_damaged(head=0, tail=0), "staged", 1)
+    expect_rc(task_create() + ring_damaged(head=0, tail=0), "clean", 1)
 
 
 def test_reader_tells_damage_from_overflow():
@@ -164,6 +173,7 @@ TESTS = [
     test_bad_magic_fails,
     test_staged_requires_every_fingerprint,
     test_ring_damaged_fails_clean,
+    test_damage_record_must_hold_the_damaged_index,
     test_reader_tells_damage_from_overflow,
 ]
 
