@@ -73,6 +73,11 @@ CASES = [
      "EXCEPTION 14"),
     ("ARM data abort", GOOD + "DABORT: pc=0x0\n", KERNEL, 1, "DABORT:"),
     ("ARM prefetch abort", GOOD + "PABORT: pc=0x0\n", KERNEL, 1, "PABORT:"),
+    ("refused copy", GOOD + "[00000004] Security violation in memcpy\n", KERNEL, 1,
+     "refused its own access"),
+    ("refusal in a test of the check",
+     GOOD + "[00000004] Security violation: write attempt to User space at 0x00400000\n",
+     KERNEL, 0, ""),
     ("ARM exception with no C handler", GOOD + "EXC:U\n", KERNEL, 1, "EXC:U"),
     ("failed assertion", GOOD + "[00000005] ASSERTION FAILED: ptr at a.c:1\n",
      KERNEL, 1, "ASSERTION FAILED: ptr"),
@@ -111,7 +116,7 @@ CASES = [
     )
 ]
 
-# RISC-V stops in the user pointer tests, so it is judged on what comes before.
+# RISC-V runs no user program and skips some groups, but the others must pass.
 RISCV_GOOD = """\
 [RISCV] Entering kernel main function
 [00000000] Raw NNG test message sent successfully!
@@ -119,15 +124,14 @@ RISCV_GOOD = """\
 [00000000] Grid alert sent successfully
 [00000000] Auditor test: record emitted (check /tmp/lugh_ipc.bin)
 [00000000] IPC enforcement tests: 7/7 passed
-[00000000] Task caps tests: 3/3 passed
 [00000000] Task run tests: skipped (no context switch)
-[00000000] Frame allocator tests: 5/5 passed
 [00000000] Message queue tests: 4/4 passed
-[00000000] Ring buffer tests: 2/2 passed
-[00000000] Domain matrix tests: 2/2 passed
-[00000000] SHA-256 tests: 4/4 passed
-[00000000] Message transport tests: 3/3 passed
-[00000000] User pointer test 1 PASS: 15 limits
+[00000000] User memory tests: skipped (no MMU support)
+[00000000] Fault telemetry test: 2 records emitted (synthetic)
+[00000000] NNG pattern tests: PASS (28/28)
+[00000000] Update test PASS
+[00000000] User program 0: skipped (no MMU support)
+[00000000] Entering kernel main loop
 """
 
 def riscv_without(text):
@@ -143,6 +147,8 @@ RISCV_CASES = [
     ("riscv: _start did not run", "OpenSBI v1.7\n", 1, "Entering kernel main function"),
     ("riscv: one queue test failed",
      RISCV_GOOD.replace("queue tests: 4/4", "queue tests: 3/4"), 1, "3/4"),
+    ("riscv: a group did not run", riscv_without("queue tests: 4/4"), 1,
+     "1 of 2 test groups"),
     ("riscv: claim of a signature", RISCV_GOOD + "Update Signature Verified\n", 1,
      "false claim"),
     ("riscv: FAIL line", RISCV_GOOD + "User pointer test 1 FAIL: case 2\n", 1,
@@ -153,15 +159,11 @@ RISCV_CASES = [
         "Converted LughOS->NNG message sent successfully",
         "Grid alert sent successfully",
         "Auditor test: record emitted",
-        "IPC enforcement tests: 7/7 passed",
-        "Task caps tests: 3/3 passed",
-        "Frame allocator tests: 5/5 passed",
-        "Message queue tests: 4/4 passed",
-        "Ring buffer tests: 2/2 passed",
-        "Domain matrix tests: 2/2 passed",
-        "SHA-256 tests: 4/4 passed",
-        "Message transport tests: 3/3 passed",
-        "User pointer test 1 PASS",
+        "Fault telemetry test: 2 records emitted",
+        "NNG pattern tests: PASS",
+        "Update test PASS",
+        "User program 0: skipped (no MMU support)",
+        "Entering kernel main loop",
     )
 ]
 

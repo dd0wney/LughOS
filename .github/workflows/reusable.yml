@@ -440,8 +440,8 @@ jobs:
           fi
 
       # Reads the memory of the kernel from the host and compares it with the
-      # audit records while the kernel runs. RISC-V does not boot far enough
-      # for this.
+      # audit records while the kernel runs. The script does not know the
+      # RISC-V board.
       - name: Test the witness
         env:
           ARCHITECTURES: ${{ inputs.architectures }}

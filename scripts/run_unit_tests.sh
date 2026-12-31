@@ -104,7 +104,7 @@ if [ ${verdict} -eq 0 ] && [ "${ARCH}" = "riscv" ]; then
     echo -e "${YELLOW}✓ riscv booted and passed the tests that it reaches${NC}"
     {
         echo ""
-        echo "- ⚠️ kernel_boot: partial, it stops in the user pointer tests"
+        echo "- ⚠️ kernel_boot: partial, no task switch and no user program"
     } >> "${REPORT}"
     exit 2
 fi

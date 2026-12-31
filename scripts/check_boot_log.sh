@@ -32,9 +32,8 @@ REQUIRED_LINES=(
     "ended, the kernel continues"
 )
 
-# The RISC-V boot stops in the user pointer tests: they write below 0x800000,
-# where the board has no RAM. Until that is repaired, it must reach _start and
-# pass every test before that point. Then delete this list.
+# RISC-V has no task switch and no MMU support, so it runs no user program, and the
+# tests that need them print "skipped". All others must pass there too.
 if [ "${ARCH}" = "riscv" ]; then
     REQUIRED_LINES=(
         "[RISCV] Entering kernel main function"
@@ -42,15 +41,11 @@ if [ "${ARCH}" = "riscv" ]; then
         "Converted LughOS->NNG message sent successfully"
         "Grid alert sent successfully"
         "Auditor test: record emitted"
-        "IPC enforcement tests: 7/7 passed"
-        "Task caps tests: 3/3 passed"
-        "Frame allocator tests: 5/5 passed"
-        "Message queue tests: 4/4 passed"
-        "Ring buffer tests: 2/2 passed"
-        "Domain matrix tests: 2/2 passed"
-        "SHA-256 tests: 4/4 passed"
-        "Message transport tests: 3/3 passed"
-        "User pointer test 1 PASS"
+        "Fault telemetry test: 2 records emitted"
+        "NNG pattern tests: PASS"
+        "Update test PASS"
+        "User program 0: skipped (no MMU support)"
+        "Entering kernel main loop"
     )
 fi
 
@@ -82,6 +77,12 @@ while IFS= read -r line; do
     fail "gap in the log: ${line}"
 done < <(grep -aE '\[log port|bytes lost\]' "${LOG}")
 
+# The security module refused a memcpy or a similar call of the kernel itself. The
+# caller continues with wrong data, also in a test that then passes.
+while IFS= read -r line; do
+    fail "the kernel refused its own access: ${line}"
+done < <(grep -a 'Security violation in ' "${LOG}")
+
 # The kernel has no signatures, so no line can say anything true about one.
 # The first real signature must change this rule.
 while IFS= read -r line; do
@@ -111,7 +112,7 @@ expected=$(grep -aoE 'tests: %d/[0-9]+ passed' "${KERNEL}" | wc -l)
 reported=$(grep -acE 'tests: [0-9]+/[0-9]+ passed' "${LOG}")
 if [ "${expected}" -eq 0 ]; then
     fail "the kernel image contains no test groups"
-elif [ "${ARCH}" != "riscv" ] && [ "${reported}" -ne "${expected}" ]; then
+elif [ "${reported}" -ne "${expected}" ]; then
     fail "${reported} of ${expected} test groups reported a result"
 fi
 
