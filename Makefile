@@ -91,6 +91,7 @@ KERNEL_COMMON_SRC = \
   kernel/mm/memory.c \
   kernel/mm/memory_utils.c \
   kernel/mm/arm_mmu.c \
+  kernel/mm/user_memory.c \
   kernel/fs/storage.c \
   kernel/ipc/ipc.c \
   kernel/drivers/console.c \
@@ -138,7 +139,10 @@ USER_RISCV_BOOT_SRC = user/lib/crt0_riscv.S
 USER_X86_SYSCALL_SRC = user/lib/syscall_x86.S
 USER_ARM_SYSCALL_SRC = user/lib/syscall_arm.S
 USER_RISCV_SYSCALL_SRC = user/lib/syscall_riscv.S
-USER_TEST_SRC = user/tests/hello.c
+# Each program is user/tests/<name>.c. The table in kernel/main.c names the ones
+# that the kernel starts.
+USER_PROGRAMS = hello
+USER_TEST_SRC = $(USER_PROGRAMS:%=user/tests/%.c)
 
 USER_X86_OBJS = $(USER_LIB_SRC:.c=.user.x86.o) $(USER_TEST_SRC:.c=.user.x86.o) $(USER_X86_BOOT_SRC:.S=.user.x86.o) $(USER_X86_SYSCALL_SRC:.S=.user.x86.o)
 USER_ARM_OBJS = $(USER_LIB_SRC:.c=.user.arm.o) $(USER_TEST_SRC:.c=.user.arm.o) $(USER_ARM_BOOT_SRC:.S=.user.arm.o) $(USER_ARM_SYSCALL_SRC:.S=.user.arm.o)
@@ -170,12 +174,12 @@ ARM_BIN = $(ARM_OUT)/lughos.bin
 RISCV_BIN = $(RISCV_OUT)/lughos.bin
 X86_CAPTURE_BIN = $(X86_OUT)/lughos-capture.bin
 ARM_CAPTURE_BIN = $(ARM_OUT)/lughos-capture.bin
-X86_USER_BIN = $(X86_OUT)/user_hello
-ARM_USER_BIN = $(ARM_OUT)/user_hello
-RISCV_USER_BIN = $(RISCV_OUT)/user_hello
-X86_USER_OBJ = $(X86_OUT)/user_hello.o
-ARM_USER_OBJ = $(ARM_OUT)/user_hello.o
-RISCV_USER_OBJ = $(RISCV_OUT)/user_hello.o
+X86_USER_BIN = $(USER_PROGRAMS:%=$(X86_OUT)/user_%)
+ARM_USER_BIN = $(USER_PROGRAMS:%=$(ARM_OUT)/user_%)
+RISCV_USER_BIN = $(USER_PROGRAMS:%=$(RISCV_OUT)/user_%)
+X86_USER_OBJ = $(X86_USER_BIN:=.o)
+ARM_USER_OBJ = $(ARM_USER_BIN:=.o)
+RISCV_USER_OBJ = $(RISCV_USER_BIN:=.o)
 
 ALL_TARGETS =
 ifeq ($(X86_TOOLCHAIN_AVAILABLE),1)
@@ -411,43 +415,39 @@ FORCE:
 	./scripts/fix_toolchain_paths.sh $(RISCV_CC) $(RISCV_CFLAGS) -I. -Iuser/lib -c $< -o $@
 	
 # User binaries	
-$(X86_USER_BIN): $(USER_X86_OBJS)
+USER_LINK = --orphan-handling=error -T user/linker_user.ld
+USER_X86_LIB = $(filter-out user/tests/%,$(USER_X86_OBJS))
+USER_ARM_LIB = $(filter-out user/tests/%,$(USER_ARM_OBJS))
+USER_RISCV_LIB = $(filter-out user/tests/%,$(USER_RISCV_OBJS))
+
+$(X86_USER_BIN): $(X86_OUT)/user_%: user/tests/%.user.x86.o $(USER_X86_LIB) user/linker_user.ld
 	@mkdir -p $(X86_OUT)
-	$(X86_LD) -T user/linker_user_x86.ld -o $@ $^
-	@echo "Built x86 user program: $@"
+	$(X86_LD) $(USER_LINK) -o $@ $(filter %.o,$^)
 
-$(X86_USER_OBJ): $(X86_USER_BIN)
-	@echo "Creating embedded user program object..."
-	# Create raw binary first to avoid symbol conflicts
-	./scripts/fix_toolchain_paths.sh i686-elf-objcopy -O binary $(X86_USER_BIN) $(X86_OUT)/user_hello.bin
-	# Then convert the raw binary to an object file with proper symbols
-	./scripts/fix_toolchain_paths.sh i686-elf-ld -r -b binary --oformat elf32-i386 -o $(X86_OUT)/user_hello.o $(X86_OUT)/user_hello.bin
-	@echo "Symbols created: _binary_user_hello_bin_start, _binary_user_hello_bin_end"
-
-$(ARM_USER_BIN): $(USER_ARM_OBJS)
+$(ARM_USER_BIN): $(ARM_OUT)/user_%: user/tests/%.user.arm.o $(USER_ARM_LIB) user/linker_user.ld
 	@mkdir -p $(ARM_OUT)
-	$(ARM_LD) -T user/linker_user_arm.ld -o $@ $^
-	@echo "Built ARM user program: $@"
+	$(ARM_LD) $(USER_LINK) -o $@ $(filter %.o,$^)
 
-$(ARM_USER_OBJ): $(ARM_USER_BIN)
-	@echo "Creating embedded ARM user program object..."
-	# First create a raw binary from the ELF file
-	arm-none-eabi-objcopy -O binary $(ARM_USER_BIN) $(ARM_OUT)/user_hello.bin
-	# Now convert the raw binary to an object file with proper symbols
-	arm-none-eabi-ld -r -b binary -o $(ARM_OUT)/user_hello.o $(ARM_OUT)/user_hello.bin
-
-$(RISCV_USER_BIN): $(USER_RISCV_OBJS)
+$(RISCV_USER_BIN): $(RISCV_OUT)/user_%: user/tests/%.user.riscv.o $(USER_RISCV_LIB) user/linker_user_riscv.ld
 	@mkdir -p $(RISCV_OUT)
-	$(RISCV_LD) -T user/linker_user_riscv.ld -o $@ $^
-	@echo "Built RISC-V user program: $@"
+	$(RISCV_LD) -T user/linker_user_riscv.ld -o $@ $(filter %.o,$^)
 
-$(RISCV_USER_OBJ): $(RISCV_USER_BIN)
-	@echo "Creating embedded RISC-V user program object..."
-	# Create raw binary first to avoid symbol conflicts
-	./scripts/fix_toolchain_paths.sh riscv64-linux-gnu-objcopy -O binary $(RISCV_USER_BIN) $(RISCV_OUT)/user_hello.bin
-	# Then convert the raw binary to an object file with proper symbols
-	./scripts/fix_toolchain_paths.sh riscv64-linux-gnu-ld -r -b binary -o $(RISCV_OUT)/user_hello.o $(RISCV_OUT)/user_hello.bin
-	@echo "RISC-V user program object created"
+# The image of each program, as data for the kernel. ld makes the names of the
+# symbols from the path that it gets, so it runs in the directory of the file:
+# _binary_user_hello_bin_start on every architecture.
+TOOLS = $(CURDIR)/scripts/fix_toolchain_paths.sh
+
+$(X86_USER_OBJ): %.o: %
+	$(TOOLS) i686-elf-objcopy -O binary $< $<.bin
+	cd $(@D) && $(TOOLS) i686-elf-ld -r -b binary --oformat elf32-i386 -o $(@F) $(<F).bin
+
+$(ARM_USER_OBJ): %.o: %
+	arm-none-eabi-objcopy -O binary $< $<.bin
+	cd $(@D) && arm-none-eabi-ld -r -b binary -o $(@F) $(<F).bin
+
+$(RISCV_USER_OBJ): %.o: %
+	$(TOOLS) riscv64-linux-gnu-objcopy -O binary $< $<.bin
+	cd $(@D) && $(TOOLS) riscv64-linux-gnu-ld -r -b binary -o $(@F) $(<F).bin
 
 clean:
 	rm -rf build *.o kernel/*.o kernel/*/*.o kernel/*/*/*.o services/*/*.o user/*.o user/*/*.o
@@ -485,7 +485,8 @@ security-check:
 HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains \
              build/host/test_frames build/host/test_sha256 \
              build/host/test_update build/host/test_serial \
-             build/host/test_transport build/host/test_tasks
+             build/host/test_transport build/host/test_tasks \
+             build/host/test_user_memory build/host/test_syscall
 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
@@ -510,6 +511,10 @@ build/host/test_transport: kernel/nngcompat.x86.o kernel/ipc/ipc.x86.o
 
 build/host/test_tasks: kernel/sched/task.x86.o services/scheduler/round_robin.x86.o \
                        kernel/arch/x86/context_switch.x86.o
+
+build/host/test_user_memory: kernel/mm/user_memory.x86.o kernel/user.x86.o
+
+build/host/test_syscall: kernel/syscall/syscall.x86.o
 
 # FORCE, because nothing here tracks the headers. One build takes a second.
 build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE

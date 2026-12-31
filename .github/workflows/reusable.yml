@@ -189,6 +189,13 @@ jobs:
         run: python3 scripts/test_user_isolation.py "$ARCH"
 
       # Also builds kernels.
+      - name: Test that user programs share no memory
+        if: inputs.run-tests && matrix.architecture != 'riscv'
+        env:
+          ARCH: ${{ matrix.architecture }}
+        run: python3 scripts/test_address_spaces.py "$ARCH"
+
+      # Also builds kernels.
       - name: Test that a task switch changes nothing in a user program
         if: inputs.run-tests && matrix.architecture != 'riscv'
         env:
@@ -433,8 +440,8 @@ jobs:
           fi
 
       # Reads the memory of the kernel from the host and compares it with the
-      # audit records while the kernel runs. RISC-V does not boot far enough
-      # for this.
+      # audit records while the kernel runs. The script does not know the
+      # RISC-V board.
       - name: Test the witness
         env:
           ARCHITECTURES: ${{ inputs.architectures }}

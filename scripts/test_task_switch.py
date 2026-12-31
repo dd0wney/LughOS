@@ -21,7 +21,7 @@ from typing import NamedTuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_user_isolation import (  # noqa: E402
     BOOT_LIMIT_S, QEMU, REC_HEARTBEAT, REC_TASK_CREATE, REC_TASK_EXIT, SOURCES, build,
-    read, records, stop, stopping)
+    read, read_log, records, second_program, stop, stopping)
 
 # Each round changes every register, and the carry flag goes from one addition
 # to the next. So one wrong bit after a switch changes the result. The counter
@@ -177,8 +177,6 @@ PROGRAM = """\
 __asm__(".section .text.calculate, \\"ax\\"\\n" %(calculate)s ".previous\\n");
 unsigned calculate(unsigned seed, unsigned rounds);
 
-static volatile unsigned checked, damaged;
-
 static void show(const char *name, unsigned value) {
     char text[24] = "         00000000\\n";       /* one call, so nothing comes between */
     for (int i = 0; name[i] != '\\0'; i++) text[i] = name[i];
@@ -187,42 +185,27 @@ static void show(const char *name, unsigned value) {
 }
 
 int main(void) {
-    unsigned char here;
-    if ((unsigned)&here < %(second_stack)s) {     /* the second program */
-        const unsigned first = calculate(2u, %(rounds)s / 100u);
-        for (;; checked++) if (calculate(2u, %(rounds)s / 100u) != first) damaged++;
-    }
-    static unsigned long long spec[16];
+    %(body)s
+}
+"""
+FIRST = """\
+static unsigned long long spec[16];
     syscall(4 /* SYS_CREATE_TASK */, (unsigned)spec, 0, 0);     /* a mark in the audit stream */
     show("result:", calculate(1u, %(rounds)s));
-    show("checked:", checked);
-    show("damaged:", damaged);
     return 0;
-}
+"""
+# It never ends, so it prints its numbers after each calculation.
+SECOND = """\
+const unsigned first = calculate(2u, %(rounds)s / 100u);
+    for (unsigned checked = 1u, damaged = 0u;; checked++) {
+        if (calculate(2u, %(rounds)s / 100u) != first) damaged++;
+        show("damaged:", damaged);
+        show("checked:", checked);
+    }
 """
 
 # Some seconds: the test needs the time of at least one heartbeat.
 TIMER_ROUNDS = 200_000_000
-
-# A second task runs the same program on its own user stack.
-SECOND_STACK = "0x006f0000u"
-SECOND_PROGRAM = (
-    ("kernel/main.c", "void kmain(void) {\n", f"""\
-static void second_task(void) {{
-    (void)spl0();
-    enter_user_mode(0x400000u, {SECOND_STACK});
-}}
-
-void kmain(void) {{
-"""),
-    ("kernel/main.c", "            program = task_find(user_init_task.task_id);\n", """\
-            program = task_find(user_init_task.task_id);
-            static task_t second = { .cap_mask = CAP_IPC_SEND };
-            if (create_task(&second) != 0 ||
-                task_start(task_find(second.task_id), second_task) != 0)
-                log_message(LOG_ERROR, "FAIL: no second program\\n");
-"""),
-)
 
 
 # How long a turn is, and how often the timer interrupts.
@@ -256,14 +239,14 @@ def runs(arch):
             "a switch in each round": Run(20000, switches=True,
                                           kernel_edits=NO_TIMER_SWITCH),
             "a second program": Run(20000, switches=True, second=True,
-                                    kernel_edits=NO_TIMER_SWITCH + SECOND_PROGRAM),
+                                    kernel_edits=NO_TIMER_SWITCH),
         },
         "timer": {
             "without a switch": Run(TIMER_ROUNDS, kernel_edits=NO_TIMER_SWITCH),
             "the normal timer": Run(TIMER_ROUNDS, min_heartbeats=1),
             "a fast timer": Run(TIMER_ROUNDS, kernel_edits=fast, min_heartbeats=10),
             "a second program": Run(TIMER_ROUNDS, second=True, min_heartbeats=10,
-                                    kernel_edits=fast + SECOND_PROGRAM),
+                                    kernel_edits=fast),
         }
     }
 
@@ -273,11 +256,12 @@ def calculate(arch, base, name, run):
     tree = os.path.join(os.path.dirname(base), re.sub(r"\W+", "-", name))
     shutil.copytree(base, tree)
     code = CALCULATE[arch].replace("YIELD", YIELD[arch] if run.switches else "")
-    with open(os.path.join(tree, "user/tests/hello.c"), "w", encoding="utf-8") as f:
-        f.write(PROGRAM % {
-            "calculate": "\n".join(f'"{line}\\n"' for line in code.splitlines()),
-            "rounds": f"{run.rounds}u", "second_stack": SECOND_STACK})
-    for path, old, new in run.kernel_edits:
+    for file, body in (("hello", FIRST), ("second", SECOND))[:1 + run.second]:
+        with open(os.path.join(tree, f"user/tests/{file}.c"), "w", encoding="utf-8") as f:
+            f.write(PROGRAM % {
+                "calculate": "\n".join(f'"{line}\\n"' for line in code.splitlines()),
+                "body": body % {"rounds": f"{run.rounds}u"}})
+    for path, old, new in run.kernel_edits + (second_program() if run.second else ()):
         with open(os.path.join(tree, path), "r+", encoding="utf-8") as f:
             text = f.read()
             if text.count(old) != 1:
@@ -291,7 +275,7 @@ def calculate(arch, base, name, run):
     values = {key: int(value, 16) for key, value in
               re.findall(r"^(result|checked|damaged): +([0-9a-f]{8})$", log, re.M)}
     wrong = []
-    if "the kernel continues" not in log or len(values) != 3:
+    if "the kernel continues" not in log or "result" not in values:
         wrong.append(f"the program did not end; log: {log[-300:]!r}")
     if re.search(r"PANIC|FAIL: ", log):
         wrong.append(f"the kernel reports a problem; log: {log[-300:]!r}")
@@ -326,7 +310,7 @@ def boot(arch, tree):
                     break
         finally:
             qemu.kill()
-    return read(path).decode(errors="replace"), records(telemetry)
+    return read_log(path), records(telemetry)
 
 
 def main(arch):

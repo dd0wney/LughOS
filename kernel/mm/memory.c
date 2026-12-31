@@ -201,18 +201,3 @@ void free_memory(void* ptr) {
     // NASA Power of Ten Rule 10: Log warning for attempt to free unallocated memory
     log_message(LOG_WARNING, "Attempted to free unallocated memory at 0x%x\n", (unsigned int)(uintptr_t)ptr);
 }
-
-/* allocate_page_dir() and map_user_space() were removed here.
- *
- * Both reported success without doing their job. map_user_space logged
- * "Mapped user space: 0x%x-0x%x" and returned 0 while creating no page
- * table entry at all, so its only caller copied into unmapped memory and
- * took a section translation fault. allocate_page_dir handed out a 4 KB
- * block that was never freed and never used as a page directory.
- *
- * A stub that returns an error is honest. A stub that returns success is
- * a defect with a comment attached, because every caller is written to
- * trust it. Real address-space construction needs the L2 page table work
- * that arm_section_set_ap() in kernel/mm/arm_mmu.c is the first step of;
- * these two will come back when there is something behind them.
- */

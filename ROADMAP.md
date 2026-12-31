@@ -1,23 +1,22 @@
 # LughOS Roadmap
 
-[VISION.md](VISION.md) describes the target. This document says what the code does now, what is wrong with it, and what comes next. Status on 2026-12-30. It replaces the status marks in [TODO.md](TODO.md), an older task list from May 2025.
+[VISION.md](VISION.md) describes the target. This document says what the code does now, what is wrong with it, and what comes next. Status on 2026-12-31. It replaces the status marks in [TODO.md](TODO.md), an older task list from May 2025.
 
 ## What exists today
 
 | Area | Exists | Does not exist yet |
 | :--- | :--- | :--- |
 | **Proof-carrying services** | LughOS follows the NASA Power of Ten and SEI CERT C rules. The message queue, the ring buffer of the auditor and the domain matrix are written in Goo. The build fails if the optimised object needs any symbol that the `.symbols` file beside the source does not list, which proves `noalloc` and `nopanic` for each on x86, ARM and RISC-V. The ring buffer needs no symbol at all. If an index of the ring is out of range, the auditor writes a `RING_DAMAGED` record, not an `OVERFLOW` record, and resets the ring. An index that is wrong but in range can still look like a full ring. Goo has `--check-fpga`, a source check for heap allocation and unbounded loops | The other services in Goo. A proof of bounded loops and of bounded stack usage |
-| **Isolation** | User mode and system calls on x86 and ARM. The MMU keeps user programs out of kernel memory. A program that causes a CPU exception ends alone, and the kernel continues. A program that does not give the CPU back loses it after 10 to 20 ms, and the main loop continues. A program finds no register values of the kernel or of another program: a task switch on x86 saves the x87 and MMX registers, and it clears the SSE registers. The kernel turns SSE and AVX off. On ARM, VFP is off after a reset, and the kernel relies on that. Each pair of domains has its own places for messages. One small test program runs in user space | An address space for each program: all programs share one today. Services in user space: they link into the kernel image today |
+| **Isolation** | User mode and system calls on x86 and ARM. The MMU keeps user programs out of kernel memory. A program that causes a CPU exception ends alone, and the kernel continues. A program that does not give the CPU back loses it after 10 to 20 ms, and the main loop continues. A program finds no register values of the kernel or of another program: a task switch on x86 saves the x87 and MMX registers, and it clears the SSE registers. The kernel turns SSE and AVX off. On ARM, VFP is off after a reset, and the kernel relies on that. Each pair of domains has its own places for messages. Each program has its own memory, at the same addresses as all others: up to 256 KB, with read-only code and a stack of 16 KB. The kernel clears this memory before the program gets it, and takes it back at the end. Each program also has its own message channel, with its own domain and rights. The kernel starts one small test program | Services in user space: they link into the kernel image today. A restart of a program. A right "do not execute": a program can execute its own data, because 32-bit x86 without PAE and ARMv5 have no such right |
 | **The time machine** | Goo's `--sim` replays goroutine schedules from a seed and detects deadlocks. It can inject two faults: a spurious wake-up and a failed thread start | Lost or damaged messages, clock skew, and swap faults. `--sim` refuses the `far` network layer, although its transport is already replaceable (`goo_far_transport_ops`) |
 | **Laws for AI agents** | Four capability bits, which a child task can only narrow. Domain rules that are sealed at boot | Time limits, revocation, and human grants |
 | **Live swap** | Workflow engine with undo steps. Swap hooks in the scheduler and storage interfaces | A real swap: the hooks are empty and nothing calls them |
 | **The witness** | 11 auditor record types, sent out over a serial port. In QEMU, `scripts/witness.py` reads the domain matrix from the memory of the kernel and exposes every difference from the audit records | The same check for tasks, capabilities, and channels. A hash chain between records. A way to read memory on real hardware |
-| **Platforms** | x86 and ARM boot in QEMU, and CI fails on any failed boot test. RISC-V boots in QEMU and passes its tests up to the user pointer tests | A boot on real hardware, drivers other than the console, and a target that runs beside Linux |
+| **Platforms** | x86 and ARM boot in QEMU, and CI fails on any failed boot test. RISC-V boots in QEMU and passes the tests that need no task switch and no MMU | A boot on real hardware, drivers other than the console, and a target that runs beside Linux |
 
 ## Known defects
 
-* **RISC-V: the boot stops in the user pointer tests.** User memory ends at `0x800000`, as on x86 and ARM, but the RISC-V board has no RAM below `0x80000000`. The first write there causes a fault that nothing reports. CI checks every test before that point.
-* **RISC-V: there is no task switch.** A user program takes over the stack of the kernel, so the limit for its CPU time does not cover RISC-V.
+* **RISC-V: no user program runs.** The kernel does not turn on the MMU there, so a program cannot get memory of its own. There is no task switch either. The kernel skips the tests that need them, and CI checks all others.
 
 ## Milestones
 

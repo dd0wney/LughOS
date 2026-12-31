@@ -62,7 +62,7 @@ REC_TYPE_NAME = {
 }
 
 # Categories a healthy boot exercises (test_auditor, test_ipc_enforcement,
-# test_task_caps, test_transactional_storage, user_init_task setup).
+# test_task_caps, test_transactional_storage, user program setup).
 REQUIRED = {
     "MSG", "DENY", "CHAN_CREATE", "CHAN_CONNECT",
     "DOMAIN_EDGE", "TASK_CREATE", "OVERFLOW",

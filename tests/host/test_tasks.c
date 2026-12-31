@@ -47,9 +47,18 @@ void auditor_task_exit(uint32_t id, int code) {
 static uint32_t interrupt_stack;
 void tss_set_kernel_stack(uint32_t top) { interrupt_stack = top; }
 
+/* The task whose user memory the CPU uses. */
+static const task_t *memory_owner;
+void user_switch(const task_t *next) { memory_owner = next; }
+static uint32_t programs_ended;
+void user_end(void) {
+    CHECK(memory_owner == current_task, "a task ends with the memory of a different one");
+    programs_ended++;
+}
+
 /* ── Helpers ──────────────────────────────────────────────────── */
 
-#define STACKS 8u       /* MAX_RUNNABLE in task.c. The kernel task has the first */
+#define STACKS MAX_RUNNABLE     /* The kernel task has the first */
 
 extern scheduler_ops_t rr_scheduler;
 extern task_t *current_task;
@@ -75,6 +84,7 @@ static void count_runs(void) {
     for (;;) {
         runs++;
         CHECK(interrupt_stack == current_task->kernel_stack_top, "wrong interrupt stack");
+        CHECK(memory_owner == current_task, "the memory of a different task");
         task_yield();
     }
 }
@@ -164,6 +174,7 @@ static void test_kernel_task_continues(void) {
           "a task that starts must wait for its turn");
     CHECK(task_yield(), "no switch");
     CHECK(exits == 1u && last_exit == t->task_id && last_code == 7, "%u records", exits);
+    CHECK(memory_owner == task_table(), "the kernel task has the memory of a program");
     CHECK(t->state == TASK_TERMINATED && current_task == task_table(), "the end");
     CHECK(!task_yield(), "a switch to a task that ended");
 }
@@ -204,6 +215,7 @@ static void take_turns(void) {
         mine++;
         CHECK(turns_of[slot] - before == mine, "the stack of task %u changed", slot);
         CHECK(interrupt_stack == current_task->kernel_stack_top, "wrong interrupt stack");
+        CHECK(memory_owner == current_task, "the memory of a different task");
         if (end_now) task_end_current((int)slot);
         CHECK(task_yield(), "the kernel task is always ready");
     }
@@ -264,7 +276,7 @@ static void test_random_tasks_take_their_turns(void) {
             memcpy(before, turns_of, sizeof(before));
             end_now = random_below(4u) == 0u;
             for (uint32_t i = 1u; i < STACKS; i++) if (model[i] == WAITS) expected++;
-            exits = 0u;
+            exits = programs_ended = 0u;
             CHECK(task_yield() == (expected != 0u), "switch with %u tasks", expected);
             for (uint32_t i = 1u; i < STACKS; i++) {
                 CHECK(turns_of[i] - before[i] == (model[i] == WAITS ? 1u : 0u),
@@ -275,6 +287,7 @@ static void test_random_tasks_take_their_turns(void) {
             CHECK(expected == 0u || turn_of == running, "the last turn: %u, not %u", turn_of,
                   running);
             CHECK(exits == (end_now ? expected : 0u), "%u ends", exits);
+            CHECK(programs_ended == exits, "%u tasks returned their memory", programs_ended);
             turns += expected;
             ends += exits;
         }

@@ -3,11 +3,6 @@
 #include "auditor.h"
 #include "memory.h"
 
-/* Bootstrap IPC channel for user-mode SYS_IPC_SEND. Defined in main.c,
- * created at boot under user_init_task's identity with CAP_IPC_SEND.
- * Phase 3 routes every SYS_IPC_SEND through this single channel; the
- * channel-id is not in the syscall ABI yet. */
-extern int user_bootstrap_channel;
 int ipc_send(int channel_id, message_t *msg);
 
 
@@ -38,9 +33,9 @@ void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) 
                 arg2 = 1024;
             }
 
-            if (!mm_is_user_range(arg1, arg2, 1u)) {
+            if (!user_can_read(arg1, arg2, 1u)) {
                 log_message(LOG_ERROR,
-                    "SYS_WRITE: buffer 0x%x (%u bytes) is not user memory", arg1, arg2);
+                    "SYS_WRITE: buffer 0x%x (%u bytes) is not memory of the program", arg1, arg2);
                 return;
             }
 
@@ -58,29 +53,28 @@ void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) 
             // Route user IPC through the real subsystem so cap_mask
             // enforcement and auditor telemetry both fire.
             // arg1 = operation, arg2 = user-space message_t pointer.
-            if (!mm_is_user_range(arg2, sizeof(message_t), _Alignof(message_t))) {
+            if (!user_can_read(arg2, sizeof(message_t), _Alignof(message_t))) {
                 log_message(LOG_ERROR,
-                    "SYS_IPC_SEND: message 0x%x is misaligned or not user memory", arg2);
+                    "SYS_IPC_SEND: message 0x%x is misaligned or not memory of the program", arg2);
                 return;
             }
-            if (user_bootstrap_channel < 0) {
-                log_message(LOG_ERROR, "SYS_IPC_SEND: bootstrap channel not initialized");
+            /* The channel is not in the system call: each program has one. */
+            const int channel = user_channel();
+            if (channel < 0) {
+                log_message(LOG_ERROR, "SYS_IPC_SEND: the program has no channel");
                 return;
             }
-#ifdef __riscv
-            message_t* user_msg = (message_t*)(uintptr_t)arg2;
-#else
-            message_t* user_msg = (message_t*)arg2;
-#endif
-            user_msg->operation = arg1;
-            user_msg->payload[MAX_MSG_SIZE - 1] = '\0';
+            /* Read the message once. What the kernel checks is then what it
+             * sends, and it writes only to its own copy. */
+            message_t msg = *(const message_t*)(uintptr_t)arg2;
+            msg.operation = arg1;
             /* ipc_send computes checksum, stamps the channel context into
              * _padding1 for the auditor record, and gates on cap_mask. */
-            int rv = ipc_send(user_bootstrap_channel, user_msg);
+            int rv = ipc_send(channel, &msg);
             if (rv == 0) {
                 log_message(LOG_INFO,
                     "User IPC: op=0x%x sent on channel %d",
-                    arg1, user_bootstrap_channel);
+                    arg1, channel);
             } else {
                 log_message(LOG_WARNING,
                     "User IPC: op=0x%x denied/failed (rv=%d)",
@@ -104,9 +98,9 @@ void syscall_handler(uint32_t num, uint32_t arg1, uint32_t arg2, uint32_t arg3) 
              * kernel space, call create_task (bounded-narrowing applies),
              * log the assigned id. No return-value path yet — Phase 4
              * extends the syscall ABI to surface the new task_id. */
-            if (!mm_is_user_range(arg1, sizeof(task_t), _Alignof(task_t))) {
+            if (!user_can_read(arg1, sizeof(task_t), _Alignof(task_t))) {
                 log_message(LOG_ERROR,
-                    "SYS_CREATE_TASK: spec 0x%x is misaligned or not user memory", arg1);
+                    "SYS_CREATE_TASK: spec 0x%x is misaligned or not memory of the program", arg1);
                 return;
             }
             task_t spec;

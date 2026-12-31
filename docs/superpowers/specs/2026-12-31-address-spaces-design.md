@@ -221,6 +221,22 @@ Goo has no type for that yet.
 4. **The start state of VFP on a real board** depends on its firmware. QEMU starts
    with it off.
 5. **Time is not hidden.** A program can still measure how long others run.
+6. **The clean SSE state is not tested on an Intel CPU.** The kernel runs
+   `fxrstor` with `CR4.OSFXSR` = 0. In that case, the Intel manual leaves it to the
+   CPU whether the instruction restores the XMM registers and `MXCSR`. The CPU of
+   the test machine is from AMD. A program cannot use SSE on either.
+
+## Changes during the work
+
+- **The end of a program also closes its channel.** Only 16 channels exist, and a
+  channel that stays open keeps the rights of a program that is gone.
+- **RISC-V runs no user program.** Its boot stopped before, at the first write to
+  user memory, because that board has no RAM there. Now the kernel skips what
+  needs the MMU, and it reaches its main loop.
+- **The security module refuses each `memcpy` of the kernel into user memory.**
+  Nothing in the kernel needs one. Only a boot test writes there, in the place of
+  a program, and it does not use `memcpy`.
+- **`arm_section_set_ap` is gone.** Only a test used it.
 
 ## Decisions
 
