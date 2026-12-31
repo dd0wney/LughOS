@@ -8,7 +8,7 @@
  * immediately on entry from the kernel's ARM-mode jump.
  */
 
-.section .text
+.section .text.start, "ax"
 .global _start
 .type _start, %function
 .syntax unified

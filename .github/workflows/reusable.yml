@@ -189,6 +189,13 @@ jobs:
         run: python3 scripts/test_user_isolation.py "$ARCH"
 
       # Also builds kernels.
+      - name: Test that user programs share no memory
+        if: inputs.run-tests && matrix.architecture != 'riscv'
+        env:
+          ARCH: ${{ matrix.architecture }}
+        run: python3 scripts/test_address_spaces.py "$ARCH"
+
+      # Also builds kernels.
       - name: Test that a task switch changes nothing in a user program
         if: inputs.run-tests && matrix.architecture != 'riscv'
         env:

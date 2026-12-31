@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Test that a hostile user program can harm only itself.
 
+This covers the kernel. For the memory of other programs, see
+scripts/test_address_spaces.py.
+
 Run from the repo root, with the toolchain of the architecture installed:
     python3 scripts/test_user_isolation.py x86
 Exit 0 = the CPU stopped every attempt, and the kernel ended the program and
@@ -40,13 +43,18 @@ KERNEL_MODE = {"x86": "CPL=0", "arm": " svc32"}
 # kernel that continued in the mode of a fault never shows the normal mode.
 SAMPLES = 5
 HEAP = "0x00800000"
-# The last word of user memory, as the positive control.
-USER = "0x007ffffc"
+# The memory of a program: its code, and its stack. Its data follows the code.
+# No program here has a page at NO_PAGE.
+CODE, NO_PAGE = "0x00400010", "0x00500000"
+STACK_BOTTOM, BELOW_STACK, STACK_TOP = "0x006fc000", "0x006fbffc", "0x00700000"
 
 REC_HEARTBEAT, REC_TASK_CREATE, REC_TASK_EXIT, REC_FAULT = 2, 4, 7, 9
 EXIT_FAULT = 0xFFFFFFFF     # TASK_EXIT_FAULT in include/lugh.h
 # The kernel sends one heartbeat for each 100 ticks of its 100 Hz clock.
 HEARTBEAT_TICKS = 100
+
+# How the kernel refuses an address in a system call.
+REFUSED = "not memory of the program"
 
 PROGRAM = """\
 #include "../lib/user.h"
@@ -68,8 +76,8 @@ KERNEL_FAULT = ("kernel/syscall/syscall.c", "        case SYS_YIELD:\n",
                 "            *(volatile uint32_t *)0xFFFFFFF0u = 0u;\n")
 
 
-# The program starts here and not in crt0, because the loader enters it at its
-# first byte, and the link puts this code before crt0. It keeps the OR of all
+# The program starts here and not in crt0: the kernel enters it at the first byte
+# of .text.start, and the link puts this code before crt0. It keeps the OR of all
 # registers and flags in found. That is not 0 before, so the test fails if this
 # code does not run.
 START = {
@@ -115,7 +123,18 @@ FILL = {
 
 def at_start(arch):
     lines = "\n".join(f'"{line}\\n"' for line in START[arch].splitlines())
-    return f'unsigned found = 0xFFFFFFFFu;\n__asm__(".section .text\\n"\n{lines}\n".previous\\n");'
+    return ('unsigned found = 0xFFFFFFFFu;\n'
+            f'__asm__(".section .text.start, \\"ax\\"\\n"\n{lines}\n".previous\\n");')
+
+
+def second_program(domain=0, rights="CAP_IPC_SEND"):
+    """Return kernel edits: the kernel also starts user/tests/second.c."""
+    entry = "    { IMAGE(hello), 0u, CAP_IPC_SEND },\n"
+    symbols = "_binary_user_hello_bin_start[], _binary_user_hello_bin_end[]"
+    return (
+        ("Makefile", "USER_PROGRAMS = hello\n", "USER_PROGRAMS = hello second\n"),
+        ("kernel/main.c", symbols, f"{symbols}, {symbols.replace('hello', 'second')}"),
+        ("kernel/main.c", entry, f"{entry}    {{ IMAGE(second), {domain}u, {rights} }},\n"))
 
 
 def insert(path, place, code):
@@ -138,6 +157,7 @@ class Case(NamedTuple):
     before_main: str = ""
     cpu_edit: tuple = None      # another state of the CPU, which must not matter
     cpu: tuple = ()             # QEMU options for another CPU
+    log: tuple = ()             # (text, how often) that the log must hold
 
 
 def cases(arch):
@@ -156,9 +176,54 @@ def cases(arch):
     undefined = '__asm__ volatile("ud2");' if x86 else \
         '__asm__ volatile(".word 0xe7f000f0");'
     found = {
-        "exit": Case(f"*(volatile unsigned int *){USER} = 1u;\n"
-                     f"    (void)*(volatile unsigned int *){USER};\n"
+        # The complete stack is the positive control for the memory tests.
+        "exit": Case(f"for (volatile unsigned *p = (void *){STACK_BOTTOM};\n"
+                     "         p < (unsigned *)__builtin_frame_address(0) - 128; p++) *p = 1u;\n"
                      "    syscall(SYS_EXIT, 0, 0, 0);"),
+        "stack too large": Case(
+            '__asm__ volatile("1: pushl %eax; jmp 1b");' if x86 else
+            '__asm__ volatile("1: push {r0}; b 1b");', data_fault(BELOW_STACK)),
+        f"write {CODE}": Case(f"*(volatile unsigned int *){CODE} = 0u;", data_fault(CODE)),
+        # All frames hold the data of earlier owners. The exit code is what the
+        # program found, and it must be 0.
+        "memory at the start": Case(
+            "static volatile unsigned bss[25000];\n"
+            "    unsigned old = 0;\n"
+            "    for (unsigned i = 0; i < 25000; i++) old |= bss[i];\n"
+            f"    for (volatile unsigned *p = (void *){STACK_BOTTOM};\n"
+            "         p < (unsigned *)__builtin_frame_address(0) - 128; p++) old |= *p;\n"
+            "    syscall(SYS_EXIT, old, 0, 0);",
+            cpu_edit=insert("kernel/main.c", "    /* All programs get their memory",
+                            "    memset((void *)MM_FRAME_POOL_START, 0x5A,\n"
+                            "           MM_FRAME_POOL_END - MM_FRAME_POOL_START);\n")),
+        # A constant that holds an address has its own section. The exit code
+        # shows if it is outside the read-only part, which the image header gives.
+        "constant addresses": Case(
+            "static const char *const names[] = { \"a\", \"b\" };\n"
+            "    const char *const volatile *const name = names;\n"
+            "    unsigned end = 0x400000u + *(volatile unsigned *)0x400004;\n"
+            "    syscall(SYS_EXIT, *name[1] != 'b' || (unsigned)&name[2] > end, 0, 0);"),
+        # Each address in the list is bad for each system call that takes one. Two
+        # of them start or end in the stack. The two calls after the loop have an
+        # address in the stack that is only misaligned.
+        "addresses in system calls": Case(
+            "static const unsigned bad[] = { 0u, 0xfffffff0u, "
+            f"{kernel}, {HEAP}, {NO_PAGE},\n        {STACK_TOP}, {STACK_TOP} - 8u, "
+            f"{STACK_BOTTOM} - 8u, 0x007ffff0u }};\n"
+            "    for (unsigned i = 0; i < 9; i++) {\n"
+            "        syscall(SYS_WRITE, bad[i], 16, 0);\n"
+            "        syscall(SYS_IPC_SEND, OP_ADD_TASK, bad[i], 0);\n"
+            "        syscall(SYS_CREATE_TASK, bad[i], 0, 0);\n"
+            "    }\n"
+            f"    syscall(SYS_IPC_SEND, OP_ADD_TASK, {STACK_BOTTOM} + 1u, 0);\n"
+            f"    syscall(SYS_CREATE_TASK, {STACK_BOTTOM} + 1u, 0, 0);\n"
+            "    syscall(SYS_EXIT, 0, 0, 0);", log=((REFUSED, 29),)),
+        # The kernel must send its own copy. The exit code shows a change.
+        "message in read-only memory": Case(
+            "static const message_t msg = { .operation = 7u };\n"
+            "    syscall(SYS_IPC_SEND, OP_ADD_TASK, (unsigned)&msg, 0);\n"
+            "    syscall(SYS_EXIT, ((const volatile message_t *)&msg)->operation - 7u, 0, 0);",
+            log=((REFUSED, 0), ("User IPC: op=0x00000001 sent", 1))),
         "long calculation": Case(
             "for (volatile int i = 0; i < 100000000; i++) { }\n"
             "    syscall(SYS_EXIT, 0, 0, 0);", min_ticks=5),
@@ -199,7 +264,7 @@ def cases(arch):
             ("EXCEPTION 14 (Page Fault)", "cs=0x00000008", "cr2=0xfffffff0") if x86
             else ("DABORT: ", "va=0xfffffff0", "mode=0x00000013"), KERNEL_FAULT),
     }
-    for address in (kernel, HEAP):
+    for address in (kernel, HEAP, NO_PAGE, STACK_TOP, "0x007ffffc"):
         found[f"read {address}"] = Case(
             f"(void)*(volatile unsigned int *){address};", data_fault(address))
         found[f"write {address}"] = Case(
@@ -274,6 +339,13 @@ def read(path):
         return f.read()
 
 
+def read_log(path):
+    """Return the boot log. The timer interrupt of x86 can write its line into the
+    middle of another one, so remove these lines."""
+    return re.sub(r"\[[0-9a-f]{8}\] \[PIT\] tick .*\n\n?", "",
+                  read(path).decode(errors="replace"))
+
+
 def records(path):
     """Return the audit records. The last one of a live stream can be partial."""
     stream = read(path)
@@ -286,7 +358,7 @@ def records(path):
 
 def program_task(log):
     """Return the task id of the user program, or None before it exists."""
-    found = re.search(r"user_init_task ready \(id=(\d+)", log)
+    found = re.search(r"User program ready \(id=(\d+)", log)
     return int(found.group(1)) if found else None
 
 
@@ -317,7 +389,7 @@ def boot(arch, tree, case):
     try:
         deadline = time.monotonic() + BOOT_LIMIT_S
         while time.monotonic() < deadline and not stopping.wait(0.2):
-            text = read(log).decode(errors="replace")
+            text = read_log(log)
             if case.kernel_edit:
                 if any(is_report(line, case.report) for line in text.splitlines()):
                     stopping.wait(2)    # time for an incorrect restart
@@ -333,7 +405,7 @@ def boot(arch, tree, case):
     finally:
         qemu.kill()
         qemu.wait()
-    return read(log).decode(errors="replace"), records(telemetry), registers.decode()
+    return read_log(log), records(telemetry), registers.decode()
 
 
 def attempt(arch, base, name, case):
@@ -366,6 +438,9 @@ def attempt(arch, base, name, case):
         wrong.append(f"unexpected fault report: {reports[0]}")
     if "hostile: after" in log:
         wrong.append("the program continued")
+    for text, count in case.log:
+        if log.count(text) != count:
+            wrong.append(f"{log.count(text)} times {text!r}, not {count}")
 
     if "PANIC" in log and not case.kernel_edit:
         wrong.append("the kernel stopped")

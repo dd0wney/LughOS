@@ -22,6 +22,7 @@ typedef __builtin_va_list va_list;
 #define OS_VERSION "0.0.1"
 #define OS_AUTHOR "Darragh Downey"
 #define MAX_TASKS 1024
+#define MAX_RUNNABLE 8u     /* tasks with a kernel stack: the first ones in the table */
 #define MAX_MSG_SIZE 128
 #define MAX_QUEUE_SIZE 64
 #define MAX_OPERATIONS 0x200
@@ -272,13 +273,29 @@ void process_events(void);
 void cpu_idle(void);
 void enter_user_mode(uint32_t user_eip, uint32_t user_esp) __attribute__((noreturn));
 
-/* User mode functions */
-void switch_to_user_mode(uint32_t user_eip, uint32_t user_esp);
-/* Start a loaded user program as task t, see task_start. */
-int user_start(task_t* t, uint32_t user_eip, uint32_t user_esp);
-
-// moved to memory.h
-// int load_user_program(const void* binary_ptr, size_t size, uint32_t* eip, uint32_t* esp);
+/* ── User programs (kernel/user.c) ─────────────────────────────────
+ *
+ * user_load gives task t its own memory, with the program in image. It returns 0,
+ * or -1 if the image is not valid, no memory is free, or t cannot have a program.
+ * After an error, nothing changed.
+ *
+ * user_start starts the loaded program, see task_start. The task first opens its
+ * channel, with its own domain and rights.
+ *
+ * user_channel returns the channel of the current program, or -1.
+ *
+ * user_can_read is user_memory_has for the current program. It is false for a
+ * task without one.
+ *
+ * The task code calls the other two. user_switch opens the memory of the next
+ * task and closes that of all others. user_end returns the memory and the channel
+ * of the current task. */
+int  user_load(task_t* t, const void* image, size_t size);
+int  user_start(task_t* t);
+int  user_channel(void);
+bool user_can_read(uintptr_t addr, size_t size, size_t align);
+void user_switch(const task_t* next);
+void user_end(void);
 
 /* Initialize system call mechanism */
 void init_syscall(void);

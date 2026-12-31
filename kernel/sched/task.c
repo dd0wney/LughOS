@@ -16,7 +16,7 @@ _Static_assert(offsetof(task_t, saved_sp) == 36u, "the context switch uses this 
 static task_t tasks[MAX_TASKS];
 static uint32_t task_count = 0;
 
-/* Per-task kernel-mode stacks (Phase 3 A2). MAX_RUNNABLE caps how many
+/* Per-task kernel-mode stacks (Phase 3 A2). MAX_RUNNABLE in lugh.h caps how many
  * tasks can be concurrently schedulable; tasks created beyond that cap
  * get kernel_stack_top = 0 and are not eligible for context switching.
  * 8 × 16 KB = 128 KB static — comfortably bounded for an MVP, easy to
@@ -24,7 +24,6 @@ static uint32_t task_count = 0;
  *
  * 16-byte alignment matches AAPCS stack requirements on ARM (and is
  * over-aligned for x86, which is fine). */
-#define MAX_RUNNABLE      8u
 #define KERNEL_STACK_SIZE 16384u
 
 static uint8_t kernel_stacks[MAX_RUNNABLE][KERNEL_STACK_SIZE]
@@ -54,7 +53,7 @@ static uint32_t allocate_task_id(void) {
 
 void task_init(void) {
     /* Boot the root task into tasks[0] with CAP_ALL in domain 0.
-     * Everything subsequent (auditor, scheduler channels, user_init_task)
+     * Everything subsequent (auditor, scheduler channels, user programs)
      * is created under this identity. After the boot it runs the main
      * loop, and it takes its turns like the other tasks. */
     task_t* kt = &tasks[0];
@@ -239,13 +238,14 @@ static void setup_initial_frame(task_t* t, task_entry_fn entry) {
 #define TURN_TICKS 2u
 static uint32_t turn_began;
 
-/* Switch to next, and return when something switches back. The interrupt state
- * and the register set move together, so interrupts are masked across the
- * switch. */
+/* Switch to next, and return when something switches back. The interrupt state,
+ * the user memory and the register set move together, so interrupts are masked
+ * across the switch. */
 static void switch_to(task_t* next) {
     turn_began = (uint32_t)hw_get_jiffies();
 #if defined(__arm__)
     spl_t old = splhigh();
+    user_switch(next);
     arm_context_switch(current_task, next);
     splx(old);
 #elif defined(__i386__)
@@ -253,6 +253,7 @@ static void switch_to(task_t* next) {
     uint32_t flags;
     __asm__ volatile("pushfl; popl %0" : "=r"(flags));
     tss_set_kernel_stack(next->kernel_stack_top);
+    user_switch(next);
     x86_context_switch(current_task, next);
     /* splx restores the PIC mask only. The switch back can come from an
      * exception, which clears the interrupt flag. */
@@ -368,6 +369,7 @@ void task_end_current(int exit_code) {
     /* The record goes out before the state changes, so that a reader of the
      * audit stream can still look up the task. */
     auditor_task_exit(current_task->task_id, exit_code);
+    user_end();
     current_task->state = TASK_TERMINATED;
     (void)task_yield();
     log_message(LOG_FATAL, "PANIC: a task ended, and no other task is ready\n");

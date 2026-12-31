@@ -130,7 +130,7 @@ check_boot() {
     boot "$CAPTURE_BIN" "$cap_log" "$cap_tel" "$cap_err"
     boot "$TEST_BIN" "$tst_log" "$tst_tel" "$tst_err"
 
-    for needle in "boot self-tests: disabled (capture build)" "user_init_task ready"; do
+    for needle in "boot self-tests: disabled (capture build)" "User program ready"; do
         if ! grep -aqF -- "$needle" "$cap_log"; then
             echo "FAIL: '$needle' not in $cap_log" >&2
             fail=1

@@ -2,7 +2,7 @@
  * This is the entry point for all user mode programs
  */
 
-    .section .text
+    .section .text.start, "ax"
     .global _start
     .type _start, @function
 

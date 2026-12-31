@@ -193,12 +193,11 @@ void security_regions_init(void) {
     region_add(MM_HEAP_START, MM_HEAP_END - 1u,
                true, true, false, "Kernel heap");
 
-    /* User program image and stack. Writable from kernel mode: the loader
-     * copies the binary in, and the syscall layer writes the message
-     * struct back. Hardware AP bits are what stop USER mode reaching
-     * kernel memory — see arm_mmu_init. */
+    /* Memory of the user program that runs. The kernel only reads it: the
+     * loader fills the frames at their physical address, and a system call
+     * copies what it needs. */
     region_add(MM_USER_LOAD_BASE, MM_USER_REGION_END - 1u,
-               true, true, true, "User space");
+               true, false, true, "User space");
 
     log_message(LOG_INFO,
         "security: %u regions from link layout "
