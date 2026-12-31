@@ -213,15 +213,21 @@ static void setup_initial_frame(task_t* t, task_entry_fn entry) {
     *--sp = 0u;                          /* lr of user mode */
     *--sp = 0u;                          /* sp of user mode */
 #elif defined(__i386__)
-    /* x86_context_switch ends in `popl ebp; popl edi; popl esi; popl ebx;
-     * ret`. Each pop reads upward from ESP, and `ret` then consumes one
-     * more word as the return address. So the entry point sits at the
-     * HIGH end and ebp at the LOW end — five words, not nine. */
+    /* x86_context_switch takes the x87 state first, and ends in `popl ebp;
+     * popl edi; popl esi; popl ebx; ret`. Each pop reads upward from ESP, and
+     * `ret` then consumes one more word as the return address. So the entry
+     * point sits at the HIGH end and the x87 state at the LOW end. */
     *--sp = (uint32_t)(uintptr_t)entry; /* return address consumed by ret */
     *--sp = 0u;                          /* ebx */
     *--sp = 0u;                          /* esi */
     *--sp = 0u;                          /* edi */
     *--sp = 0u;                          /* ebp */
+    /* The state after fninit, with zeros in all registers: a program can also
+     * read those that the CPU calls empty. */
+    for (uint32_t i = 0u; i < 24u; i++) *--sp = 0u;
+    *--sp = 0xFFFFu;                     /* tag: each register is empty */
+    *--sp = 0u;                          /* status */
+    *--sp = 0x037Fu;                     /* control: no exceptions */
 #endif
 
     t->saved_sp = (uint32_t)(uintptr_t)sp;

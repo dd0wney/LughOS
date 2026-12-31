@@ -2937,10 +2937,11 @@ void kmain(void) {
 
     frame_allocator_init(MM_FRAME_POOL_START, MM_FRAME_POOL_END);
 
-    // Initialize x86 interrupt subsystem: GDT → IDT → paging → PIC → PIT → enable IRQs
+    // Initialize x86 interrupt subsystem: GDT → IDT → FPU → paging → PIC → PIT → enable IRQs
 #if defined(__i386__)
     gdt_init();        /* load our GDT; fixes the latent user-selector bug       */
     idt_init();        /* install 32 exception + 16 IRQ + syscall gates           */
+    x86_fpu_init();    /* x87 and MMX on, SSE off                                 */
     x86_paging_init(); /* user code can reach only user memory from here on      */
     pic_remap();       /* remap PICs to 0x20-0x2F (out of exception vector space) */
     pit_init(100);     /* 100 Hz timer on IRQ0; registers pit_tick handler        */

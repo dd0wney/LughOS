@@ -101,7 +101,7 @@ KERNEL_COMMON_SRC = \
   
 # Architecture-specific kernel sources
 X86_SPECIFIC_SRC = kernel/arch/x86/init.c kernel/arch/x86/paging.c kernel/arch/x86/gdt.c kernel/arch/x86/idt.c \
-                   kernel/arch/x86/isr.c kernel/arch/x86/pic.c kernel/arch/x86/pit.c
+                   kernel/arch/x86/fpu.c kernel/arch/x86/isr.c kernel/arch/x86/pic.c kernel/arch/x86/pit.c
 ARM_SPECIFIC_SRC = kernel/arch/arm/init.c kernel/arch/arm/interrupt_stub.c \
                    kernel/arch/arm/vic.c kernel/arch/arm/timer.c \
                    kernel/arch/arm/abort_diag.c

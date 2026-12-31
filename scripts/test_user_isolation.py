@@ -123,6 +123,11 @@ def insert(path, place, code):
     return path, place, code + place
 
 
+def loader(code):
+    """Return a kernel edit: the state of the CPU that a boot loader leaves."""
+    return insert("kernel/arch/x86/boot_x86.S", "    // Set up the stack\n", code)
+
+
 class Case(NamedTuple):
     """A program, and what the report of its fault holds (None = no fault)."""
     body: str
@@ -132,6 +137,7 @@ class Case(NamedTuple):
     endless: bool = False   # the program never ends, and the kernel runs beside it
     before_main: str = ""
     cpu_edit: tuple = None      # another state of the CPU, which must not matter
+    cpu: tuple = ()             # QEMU options for another CPU
 
 
 def cases(arch):
@@ -205,7 +211,37 @@ def cases(arch):
             '                     "orr r0, r0, r3; orr %0, r0, r12" : "=r"(left) ::\n'
             '                     "r0", "r1", "r2", "r3", "r7", "r12", "lr", "cc", "memory");\n'
             "    syscall(SYS_EXIT, left, 0, 0);")
+        # vmov s0, r0. The kernel does not save these registers. This proves the
+        # state after a reset only: the kernel does not turn the unit off.
+        found["VFP"] = Case('__asm__ volatile(".word 0xee000a10");', illegal(6))
     if x86:
+        # The kernel saves the x87 and MMX registers, but not those of SSE. So
+        # SSE must be off and x87 on, whatever the boot loader did.
+        found["SSE"] = Case(
+            '__asm__ volatile("movups %xmm0, %xmm1");', illegal(6),
+            cpu_edit=loader("    movl %cr4, %eax\n    orl $0x600, %eax\n"
+                            "    movl %eax, %cr4\n"))
+        found["AVX"] = Case(
+            '__asm__ volatile("vmovups %ymm0, %ymm1");', illegal(6),
+            cpu_edit=loader("    movl %cr4, %eax\n    orl $0x40600, %eax\n"
+                            "    movl %eax, %cr4\n    xorl %ecx, %ecx\n"
+                            "    xorl %edx, %edx\n    movl $7, %eax\n    xsetbv\n"),
+            cpu=("-cpu", "max"))
+        found["x87"] = Case(
+            '__asm__ volatile("fninit; fld1; fstp %st(0); fwait");\n'
+            "    syscall(SYS_EXIT, 0, 0, 0);",
+            cpu_edit=loader("    movl %cr0, %eax\n    orl $0xC, %eax\n"
+                            "    movl %eax, %cr0\n"))
+        # This CPU does not have fxrstor, which the task switch uses.
+        found["x87 on an old CPU"] = found["x87"]._replace(cpu=("-cpu", "qemu32,-fxsr"))
+        # rdpkru. With protection keys on, a program can use one more register.
+        found["protection keys"] = Case(
+            '__asm__ volatile("xorl %%ecx, %%ecx; .byte 0x0f, 0x01, 0xee"\n'
+            '                     ::: "eax", "ecx", "edx");',
+            illegal(6),
+            cpu_edit=loader("    movl %cr4, %eax\n    orl $0x400000, %eax\n"
+                            "    movl %eax, %cr4\n"),
+            cpu=("-cpu", "max"))
         found["divide by zero"] = Case(
             '__asm__ volatile("xorl %%ecx, %%ecx; divl %%ecx" ::: "eax", "ecx", "edx");',
             illegal(0))
@@ -273,7 +309,7 @@ def boot(arch, tree, case):
     audit records, and the registers of the CPU."""
     log, telemetry = os.path.join(tree, "boot.log"), os.path.join(tree, "telemetry.bin")
     qemu = subprocess.Popen(
-        QEMU[arch] + ["-kernel", f"build/{arch}/lughos.bin", "-display", "none",
+        QEMU[arch] + [*case.cpu, "-kernel", f"build/{arch}/lughos.bin", "-display", "none",
                       "-monitor", "stdio", "-no-reboot", "-serial", f"file:{log}",
                       "-serial", f"file:{telemetry}"],
         cwd=tree, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

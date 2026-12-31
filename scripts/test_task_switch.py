@@ -43,6 +43,14 @@ calculate:                      # unsigned calculate(unsigned seed, unsigned rou
     leal 0x44444444(%eax), %esi
     leal 0x55555555(%eax), %edi
     leal 0x66666666(%eax), %ebp
+    movd %eax, %mm0
+    movd %ebx, %mm1
+    movd %ecx, %mm2
+    movd %edx, %mm3
+    movd %esi, %mm4
+    movd %edi, %mm5
+    movd %ebp, %mm6
+    movd %eax, %mm7
     std                         # and this
     clc
 1:  adcl %ebx, %eax
@@ -52,6 +60,14 @@ calculate:                      # unsigned calculate(unsigned seed, unsigned rou
     adcl %edi, %esi
     adcl %ebp, %edi
     rcll $7, %ebp
+    paddd %mm7, %mm0
+    paddd %mm0, %mm1
+    paddd %mm1, %mm2
+    paddd %mm2, %mm3
+    paddd %mm3, %mm4
+    paddd %mm4, %mm5
+    paddd %mm5, %mm6
+    paddd %mm6, %mm7
     YIELD
     decl (%esp)                 # keeps the carry flag
     jnz 1b
@@ -61,6 +77,23 @@ calculate:                      # unsigned calculate(unsigned seed, unsigned rou
     adcl %esi, %eax
     adcl %edi, %eax
     adcl %ebp, %eax
+    movd %mm0, %ebx
+    addl %ebx, %eax
+    movd %mm1, %ebx
+    addl %ebx, %eax
+    movd %mm2, %ebx
+    addl %ebx, %eax
+    movd %mm3, %ebx
+    addl %ebx, %eax
+    movd %mm4, %ebx
+    addl %ebx, %eax
+    movd %mm5, %ebx
+    addl %ebx, %eax
+    movd %mm6, %ebx
+    addl %ebx, %eax
+    movd %mm7, %ebx
+    addl %ebx, %eax
+    emms
     movl %gs, %ebx
     addl %ebx, %eax
     pushfl

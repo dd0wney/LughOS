@@ -42,6 +42,10 @@ void gdt_init(void);
 void tss_set_kernel_stack(uint32_t top);
 void idt_init(void);
 void idt_set_gate(uint8_t num, uint32_t base, uint16_t sel, uint8_t flags);
+/* Must come before paging, which sets a bit in CR4, and before the first task
+ * switch, which saves the x87 registers. */
+void x86_fpu_init(void);
+extern uint32_t x86_has_fxsr;   /* not 0 if the CPU has fxrstor */
 void pic_remap(void);
 void pic_unmask(uint8_t irq);
 void pit_init(uint32_t hz);
