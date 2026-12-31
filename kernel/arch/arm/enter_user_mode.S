@@ -43,5 +43,21 @@ enter_user_mode:
     @ LR_svc = user entry PC.
     mov lr, r0
 
+    @ These registers still hold values of the kernel, for example addresses.
+    @ The task switch already cleared LR of user mode.
+    mov r0, #0
+    mov r1, #0
+    mov r2, #0
+    mov r3, #0
+    mov r4, #0
+    mov r5, #0
+    mov r6, #0
+    mov r7, #0
+    mov r8, #0
+    mov r9, #0
+    mov r10, #0
+    mov r11, #0
+    mov r12, #0
+
     @ Exception return: PC←LR_svc, CPSR←SPSR_svc → drops to USR mode.
     movs pc, lr

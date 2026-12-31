@@ -30,4 +30,4 @@ syscall:
     mov  r1, r2              @ r1 = arg2
     mov  r2, r3              @ r2 = arg3
     svc  #0
-    pop  {r4-r7, pc}         @ r0 holds the kernel's return value
+    pop  {r4-r7, pc}         @ the kernel returns no value, r0 is 0

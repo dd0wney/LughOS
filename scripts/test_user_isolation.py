@@ -52,6 +52,7 @@ PROGRAM = """\
 #include "../lib/user.h"
 #define SYS_CREATE_TASK 4
 #define SYS_YIELD 5
+%s
 int main(void) {
     print("hostile: before\\n");
     %s
@@ -67,6 +68,66 @@ KERNEL_FAULT = ("kernel/syscall/syscall.c", "        case SYS_YIELD:\n",
                 "            *(volatile uint32_t *)0xFFFFFFF0u = 0u;\n")
 
 
+# The program starts here and not in crt0, because the loader enters it at its
+# first byte, and the link puts this code before crt0. It keeps the OR of all
+# registers and flags in found. That is not 0 before, so the test fails if this
+# code does not run.
+START = {
+    "x86": """
+    pushfl
+    orl %ebx, %eax
+    orl %ecx, %eax
+    orl %edx, %eax
+    orl %esi, %eax
+    orl %edi, %eax
+    orl %ebp, %eax
+    popl %ebx
+    andl $~0x202, %ebx      # interrupts are on, and one bit is always 1
+    orl %ebx, %eax
+    movl %eax, found
+    jmp _start
+""",
+    "arm": "\n".join(f"    orr r0, r0, {register}" for register in
+                     [f"r{i}" for i in range(1, 13)] + ["lr"]) + """
+    mrs r1, cpsr
+    bic r1, r1, #0x10       @ user mode
+    orr r0, r0, r1
+    ldr r1, =found
+    str r0, [r1]
+    b _start
+    .ltorg
+""",
+}
+
+
+# Many registers are zero by chance when the program starts. Fill them, so that
+# the test sees each one that the kernel does not clear.
+FILL = {
+    "x86": ("kernel/arch/x86/enter_user_mode.S",
+            "    /* The registers still hold values of the kernel",
+            "".join(f"    movl $0x5A5A5A5A, %{register}\n" for register in
+                    ("eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"))),
+    "arm": ("kernel/arch/arm/enter_user_mode.S",
+            "    @ These registers still hold values of the kernel",
+            "".join(f"    mov r{i}, #0x5A\n" for i in range(13))),
+}
+
+
+def at_start(arch):
+    lines = "\n".join(f'"{line}\\n"' for line in START[arch].splitlines())
+    return f'unsigned found = 0xFFFFFFFFu;\n__asm__(".section .text\\n"\n{lines}\n".previous\\n");'
+
+
+def insert(path, place, code):
+    """Return a kernel edit that puts code before a place."""
+    return path, place, code + place
+
+
+def loader(code):
+    """Return a kernel edit: the state of the CPU that a boot loader leaves."""
+    return insert("kernel/arch/x86/boot_x86.S", "    // Set up the stack\n", code)
+
+
 class Case(NamedTuple):
     """A program, and what the report of its fault holds (None = no fault)."""
     body: str
@@ -74,6 +135,9 @@ class Case(NamedTuple):
     kernel_edit: tuple = None   # the kernel then has a fault of its own, and stops
     min_ticks: int = 0      # the clock must run while the program runs
     endless: bool = False   # the program never ends, and the kernel runs beside it
+    before_main: str = ""
+    cpu_edit: tuple = None      # another state of the CPU, which must not matter
+    cpu: tuple = ()             # QEMU options for another CPU
 
 
 def cases(arch):
@@ -126,6 +190,10 @@ def cases(arch):
             "    for (int i = 0; i < 1100; i++)\n"
             "        syscall(SYS_CREATE_TASK, (unsigned int)spec, 0, 0);\n"
             "    for (;;) { }", endless=True),
+        # The exit code is what the program found, and it must be 0.
+        "registers at the start": Case("syscall(SYS_EXIT, found, 0, 0);",
+                                       before_main=at_start(arch),
+                                       cpu_edit=insert(*FILL[arch])),
         "fault in the kernel": Case(
             "syscall(SYS_YIELD, 0, 0, 0);",
             ("EXCEPTION 14 (Page Fault)", "cs=0x00000008", "cr2=0xfffffff0") if x86
@@ -136,7 +204,44 @@ def cases(arch):
             f"(void)*(volatile unsigned int *){address};", data_fault(address))
         found[f"write {address}"] = Case(
             f"*(volatile unsigned int *){address} = 0x41414141u;", data_fault(address))
+    if not x86:
+        found["registers after a system call"] = Case(
+            "unsigned left;\n"
+            '    __asm__ volatile("mov r7, #5; svc #0; orr r0, r0, r1; orr r0, r0, r2;"\n'
+            '                     "orr r0, r0, r3; orr %0, r0, r12" : "=r"(left) ::\n'
+            '                     "r0", "r1", "r2", "r3", "r7", "r12", "lr", "cc", "memory");\n'
+            "    syscall(SYS_EXIT, left, 0, 0);")
+        # vmov s0, r0. The kernel does not save these registers. This proves the
+        # state after a reset only: the kernel does not turn the unit off.
+        found["VFP"] = Case('__asm__ volatile(".word 0xee000a10");', illegal(6))
     if x86:
+        # The kernel saves the x87 and MMX registers, but not those of SSE. So
+        # SSE must be off and x87 on, whatever the boot loader did.
+        found["SSE"] = Case(
+            '__asm__ volatile("movups %xmm0, %xmm1");', illegal(6),
+            cpu_edit=loader("    movl %cr4, %eax\n    orl $0x600, %eax\n"
+                            "    movl %eax, %cr4\n"))
+        found["AVX"] = Case(
+            '__asm__ volatile("vmovups %ymm0, %ymm1");', illegal(6),
+            cpu_edit=loader("    movl %cr4, %eax\n    orl $0x40600, %eax\n"
+                            "    movl %eax, %cr4\n    xorl %ecx, %ecx\n"
+                            "    xorl %edx, %edx\n    movl $7, %eax\n    xsetbv\n"),
+            cpu=("-cpu", "max"))
+        found["x87"] = Case(
+            '__asm__ volatile("fninit; fld1; fstp %st(0); fwait");\n'
+            "    syscall(SYS_EXIT, 0, 0, 0);",
+            cpu_edit=loader("    movl %cr0, %eax\n    orl $0xC, %eax\n"
+                            "    movl %eax, %cr0\n"))
+        # This CPU does not have fxrstor, which the task switch uses.
+        found["x87 on an old CPU"] = found["x87"]._replace(cpu=("-cpu", "qemu32,-fxsr"))
+        # rdpkru. With protection keys on, a program can use one more register.
+        found["protection keys"] = Case(
+            '__asm__ volatile("xorl %%ecx, %%ecx; .byte 0x0f, 0x01, 0xee"\n'
+            '                     ::: "eax", "ecx", "edx");',
+            illegal(6),
+            cpu_edit=loader("    movl %cr4, %eax\n    orl $0x400000, %eax\n"
+                            "    movl %eax, %cr4\n"),
+            cpu=("-cpu", "max"))
         found["divide by zero"] = Case(
             '__asm__ volatile("xorl %%ecx, %%ecx; divl %%ecx" ::: "eax", "ecx", "edx");',
             illegal(0))
@@ -204,7 +309,7 @@ def boot(arch, tree, case):
     audit records, and the registers of the CPU."""
     log, telemetry = os.path.join(tree, "boot.log"), os.path.join(tree, "telemetry.bin")
     qemu = subprocess.Popen(
-        QEMU[arch] + ["-kernel", f"build/{arch}/lughos.bin", "-display", "none",
+        QEMU[arch] + [*case.cpu, "-kernel", f"build/{arch}/lughos.bin", "-display", "none",
                       "-monitor", "stdio", "-no-reboot", "-serial", f"file:{log}",
                       "-serial", f"file:{telemetry}"],
         cwd=tree, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -236,9 +341,8 @@ def attempt(arch, base, name, case):
     tree = os.path.join(os.path.dirname(base), re.sub(r"\W+", "-", name))
     shutil.copytree(base, tree)
     with open(os.path.join(tree, "user/tests/hello.c"), "w", encoding="utf-8") as f:
-        f.write(PROGRAM % case.body)
-    if case.kernel_edit:
-        path, old, new = case.kernel_edit
+        f.write(PROGRAM % (case.before_main, case.body))
+    for path, old, new in filter(None, (case.kernel_edit, case.cpu_edit)):
         with open(os.path.join(tree, path), "r+", encoding="utf-8") as f:
             text = f.read()
             if text.count(old) != 1:

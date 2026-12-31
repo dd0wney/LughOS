@@ -34,12 +34,18 @@ enter_user_mode:
      * a privilege-level change from ring 0 → ring 3. */
     pushl $0x23              /* SS:  0x20 | RPL=3 */
     pushl %eax               /* ESP: user stack pointer (preserved above) */
-    pushfl                   /* EFLAGS */
-    popl %ecx                /* Modify EFLAGS */
-    or $0x200, %ecx          /* Enable interrupts (IF=1) */
-    pushl %ecx               /* Push modified EFLAGS */
+    pushl $0x202             /* EFLAGS: interrupts on (IF=1), bit 1 is always 1 */
     pushl $0x1B              /* CS:  0x18 | RPL=3 = user code selector */
     pushl %edx               /* EIP: user entry point */
+
+    /* The registers still hold values of the kernel, for example addresses. */
+    xorl %eax, %eax
+    xorl %ebx, %ebx
+    xorl %ecx, %ecx
+    xorl %edx, %edx
+    xorl %esi, %esi
+    xorl %edi, %edi
+    xorl %ebp, %ebp
 
     /* Transition to user mode (ring 3) */
     iret                     /* No instructions after iret (SEI CERT MSC15-C) */

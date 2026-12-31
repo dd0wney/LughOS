@@ -299,6 +299,136 @@ static void test_check_finds_damage(void) {
     CHECK(runs == 4u, "%u checks", runs);
 }
 
+/* ── The x87 and MMX registers ────────────────────────────────── */
+
+/* What fnsave writes. The CPU uses the low half of the first three words. MMX
+ * registers are a part of the x87 registers. */
+struct fpu {
+    uint32_t control, status, tag, last_instruction[4];
+    uint8_t registers[80];
+};
+_Static_assert(sizeof(struct fpu) == 108u, "the CPU defines this layout");
+
+/* fnsave also clears the unit, so load the same state again. Neither of the two
+ * reports an x87 error that waits. */
+static struct fpu read_fpu(void) {
+    struct fpu state;
+    __asm__ volatile("fnsave %0; frstor %0" : "=m"(state));
+    return state;
+}
+
+/* frstor reports an error that waits, so clear the unit first. */
+static void write_fpu(const struct fpu *state) {
+    __asm__ volatile("fninit; frstor %0" : : "m"(*state));
+}
+
+static struct fpu random_fpu(void) {
+    struct fpu state;
+    for (size_t i = 0u; i < sizeof(state); i++) ((uint8_t *)&state)[i] = (uint8_t)random_below(256u);
+    write_fpu(&state);
+    return read_fpu();      /* the CPU calculates some of the bits */
+}
+
+static bool same_fpu(const struct fpu *a, const struct fpu *b) {
+    return (uint16_t)a->control == (uint16_t)b->control &&
+           (uint16_t)a->status == (uint16_t)b->status && (uint16_t)a->tag == (uint16_t)b->tag &&
+           memcmp(a->registers, b->registers, sizeof(a->registers)) == 0;
+}
+
+static uint32_t fpu_checks, waiting_errors;
+static void keep_fpu(void) {
+    for (;;) {
+        const struct fpu mine = random_fpu();
+        if ((mine.status & 0x80u) != 0u) waiting_errors++;
+        CHECK(task_yield(), "no switch");
+        const struct fpu now_here = read_fpu();
+        CHECK(same_fpu(&mine, &now_here), "task %u lost its x87 state", current_task->task_id);
+        fpu_checks++;
+    }
+}
+
+/* Also with an x87 error that the task caused and the CPU did not report yet.
+ * If the switch reported it, the kernel would take the fault. */
+static void test_switch_keeps_the_x87_state(void) {
+    start();
+    for (uint32_t i = 1u; i < STACKS; i++) CHECK(task_start(new_task(), keep_fpu) == 0, "start");
+    fpu_checks = waiting_errors = 0u;
+    for (int i = 0; i < 1000; i++) CHECK(task_yield(), "no switch");
+    __asm__ volatile("fninit");
+    CHECK(fpu_checks == 999u * (STACKS - 1u), "%u checks", fpu_checks);
+    CHECK(waiting_errors > 100u, "only %u states with an error", waiting_errors);
+}
+
+static struct fpu first_state;
+static void look_at_fpu(void) {
+    first_state = read_fpu();
+    task_end_current(0);
+}
+
+/* The registers of the last program must not be there, not even in registers
+ * that the CPU calls empty: a program can read those too. */
+static void test_new_task_has_a_clean_x87_state(void) {
+    static const struct fpu clean = { .control = 0x037Fu, .tag = 0xFFFFu };
+    start();
+    (void)random_fpu();
+    CHECK(task_start(new_task(), look_at_fpu) == 0 && task_yield(), "the task did not run");
+    __asm__ volatile("fninit");
+    CHECK(same_fpu(&first_state, &clean), "control=%u status=%u tag=%u mm0=%u",
+          first_state.control, first_state.status, first_state.tag,
+          *(const uint32_t *)first_state.registers);
+}
+
+/* ── The SSE registers ────────────────────────────────────────── */
+
+uint32_t x86_has_fxsr = 1u;     /* the kernel sets this at boot */
+
+struct sse {
+    uint32_t xmm[8][4];
+    uint32_t control;           /* MXCSR */
+};
+
+static struct sse read_sse(void) {
+    struct sse now_here;
+    __asm__ volatile("movups %%xmm0, (%1); movups %%xmm1, 16(%1); movups %%xmm2, 32(%1);"
+                     "movups %%xmm3, 48(%1); movups %%xmm4, 64(%1); movups %%xmm5, 80(%1);"
+                     "movups %%xmm6, 96(%1); movups %%xmm7, 112(%1); stmxcsr 128(%1)"
+                     : "=m"(now_here) : "r"(&now_here));
+    return now_here;
+}
+
+static void fill_sse(void) {
+    struct sse secret;
+    memset(&secret, 0x5A, sizeof(secret));
+    secret.control = 0x1FA0u;
+    __asm__ volatile("movups (%0), %%xmm0; movups 16(%0), %%xmm1; movups 32(%0), %%xmm2;"
+                     "movups 48(%0), %%xmm3; movups 64(%0), %%xmm4; movups 80(%0), %%xmm5;"
+                     "movups 96(%0), %%xmm6; movups 112(%0), %%xmm7; ldmxcsr 128(%0)"
+                     : : "r"(&secret), "m"(secret));
+}
+
+static struct sse first_sse;
+static void look_at_sse(void) {
+    first_sse = read_sse();
+    fill_sse();
+    CHECK(task_yield(), "no switch");
+    task_end_current(0);
+}
+
+/* A program cannot use SSE, because the kernel turns it off. But fxrstor and
+ * fxsave still reach some of the registers, and the CPU decides which. Linux has
+ * SSE on, so all of them are in reach here. */
+static void test_switch_clears_the_sse_registers(void) {
+    static const struct sse clean = { .control = 0x1F80u };
+    start();
+    fill_sse();
+    const struct sse filled = read_sse();
+    CHECK(filled.xmm[7][3] == 0x5A5A5A5Au && filled.control == 0x1FA0u, "no data to find");
+    CHECK(task_start(new_task(), look_at_sse) == 0 && task_yield(), "the task did not run");
+    const struct sse after = read_sse();
+    CHECK(memcmp(&first_sse, &clean, sizeof(clean)) == 0, "a new task found data");
+    CHECK(memcmp(&after, &clean, sizeof(clean)) == 0, "the next task found data");
+}
+
 #define RUN(test) do { test_##test(); printf("PASS: %s\n", #test); } while (0)
 
 int main(void) {
@@ -308,5 +438,8 @@ int main(void) {
     RUN(only_a_waiting_task_can_start);
     RUN(turn_has_a_limit);
     RUN(random_tasks_take_their_turns);
+    RUN(switch_keeps_the_x87_state);
+    RUN(new_task_has_a_clean_x87_state);
+    RUN(switch_clears_the_sse_registers);
     return 0;
 }

@@ -101,7 +101,7 @@ KERNEL_COMMON_SRC = \
   
 # Architecture-specific kernel sources
 X86_SPECIFIC_SRC = kernel/arch/x86/init.c kernel/arch/x86/paging.c kernel/arch/x86/gdt.c kernel/arch/x86/idt.c \
-                   kernel/arch/x86/isr.c kernel/arch/x86/pic.c kernel/arch/x86/pit.c
+                   kernel/arch/x86/fpu.c kernel/arch/x86/isr.c kernel/arch/x86/pic.c kernel/arch/x86/pit.c
 ARM_SPECIFIC_SRC = kernel/arch/arm/init.c kernel/arch/arm/interrupt_stub.c \
                    kernel/arch/arm/vic.c kernel/arch/arm/timer.c \
                    kernel/arch/arm/abort_diag.c
@@ -286,9 +286,14 @@ user_riscv: $(RISCV_USER_BIN) $(RISCV_USER_OBJ)
 check_private = ./scripts/fix_toolchain_paths.sh python3 scripts/check_private_data.py \
 	--nm $(2) --owners "$(GOO_SRC:.goo=.$(1).o)" $^
 
+# $(call check_float,OBJDUMP), also before each link, on the architectures where
+# a task switch can take the CPU from a user program.
+check_float = ./scripts/fix_toolchain_paths.sh python3 scripts/check_float_use.py --objdump $(1) $^
+
 $(X86_BIN): $(X86_OBJS) $(X86_USER_OBJ)
 	@mkdir -p $(X86_OUT)
 	@$(call check_private,x86,i686-elf-nm)
+	@$(call check_float,i686-elf-objdump)
 	$(X86_LD) $(X86_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built x86 kernel: $@"
 	@echo "Checking binary for security issues..."
@@ -297,6 +302,7 @@ $(X86_BIN): $(X86_OBJS) $(X86_USER_OBJ)
 $(ARM_BIN): $(ARM_OBJS) $(ARM_USER_OBJ)
 	@mkdir -p $(ARM_OUT)
 	@$(call check_private,arm,arm-none-eabi-nm)
+	@$(call check_float,arm-none-eabi-objdump)
 	$(ARM_LD) $(ARM_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built ARM kernel: $@"
 	@echo "Checking binary for security issues..."
@@ -307,12 +313,14 @@ $(ARM_BIN): $(ARM_OBJS) $(ARM_USER_OBJ)
 $(X86_CAPTURE_BIN): $(X86_CAPTURE_OBJS) $(X86_USER_OBJ) | capture-guard
 	@mkdir -p $(X86_OUT)
 	@$(call check_private,x86,i686-elf-nm)
+	@$(call check_float,i686-elf-objdump)
 	$(X86_LD) $(X86_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built x86 capture kernel: $@"
 
 $(ARM_CAPTURE_BIN): $(ARM_CAPTURE_OBJS) $(ARM_USER_OBJ) | capture-guard
 	@mkdir -p $(ARM_OUT)
 	@$(call check_private,arm,arm-none-eabi-nm)
+	@$(call check_float,arm-none-eabi-objdump)
 	$(ARM_LD) $(ARM_LDFLAGS) -o $@ $^ $(LIBS)
 	@echo "Built ARM capture kernel: $@"
 
@@ -482,6 +490,7 @@ HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
 	python3 scripts/test_check_private_data.py
+	python3 scripts/test_check_float_use.py
 	@set -e; for test in $(HOST_TESTS); do echo "$$test"; ./$$test; done
 	@./build/host/test_domains seal_first
 	@./build/host/test_frames small_pool
