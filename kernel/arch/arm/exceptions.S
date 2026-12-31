@@ -113,13 +113,46 @@ _arm_panic_print:
 @ We save AAPCS volatile registers and the SPSR, then call into the
 @ C dispatcher in vic.c. On return, restore SPSR + regs and pop into PC
 @ with the `^` modifier — that atomically restores CPSR from SPSR.
+@
+@ After an interrupt of user code, a different task can run before this one
+@ continues. All tasks share the IRQ stack, so the saved state first moves to
+@ the kernel stack of the task. The kernel has nothing in progress there
+@ while user code runs.
 .global arm_irq_entry
 arm_irq_entry:
     sub   lr, lr, #4                  @ adjust IRQ return address
     stmfd sp!, {r0-r3, r12, lr}       @ save AAPCS volatile regs + LR
     mrs   r0, spsr                    @ save SPSR (interrupted CPSR)
-    stmfd sp!, {r0}
+    stmfd sp!, {r0, r1}               @ r1 only keeps the stack aligned to 8
     bl    arm_irq_dispatch            @ C dispatcher in vic.c
-    ldmfd sp!, {r0}
+    ldr   r0, [sp]
+    and   r0, r0, #0x1F
+    cmp   r0, #0x10                   @ USR mode
+    bne   1f
+
+    mov   r0, sp                      @ the 8 saved words
+    add   sp, sp, #32
+    msr   cpsr_c, #0xD3               @ SVC mode, I=1, F=1
+    sub   sp, sp, #32
+    ldmia r0!, {r1-r3, r12}
+    stmia sp, {r1-r3, r12}
+    ldmia r0, {r1-r3, r12}
+    add   r0, sp, #16
+    stmia r0, {r1-r3, r12}
+    bl    task_user_interrupted       @ C: can switch, and returns later
+
+1:  ldmfd sp!, {r0, r1}
     msr   spsr_cxsf, r0               @ restore SPSR
     ldmfd sp!, {r0-r3, r12, pc}^      @ ^ restores CPSR from SPSR
+
+@ uint32_t arm_irq_stack_used(void): how many bytes the IRQ stack holds. Call it
+@ in SVC mode.
+.global arm_irq_stack_used
+arm_irq_stack_used:
+    mrs   r1, cpsr
+    msr   cpsr_c, #0xD2               @ IRQ mode, I=1, F=1
+    mov   r0, sp
+    msr   cpsr_c, r1
+    ldr   r1, =_irq_stack_top
+    sub   r0, r1, r0
+    bx    lr

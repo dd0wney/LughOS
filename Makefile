@@ -477,7 +477,7 @@ security-check:
 HOST_TESTS = build/host/test_queue build/host/test_ring build/host/test_domains \
              build/host/test_frames build/host/test_sha256 \
              build/host/test_update build/host/test_serial \
-             build/host/test_transport
+             build/host/test_transport build/host/test_tasks
 
 host-test: $(HOST_TESTS)
 	python3 scripts/test_check_symbols.py
@@ -499,6 +499,9 @@ build/host/test_serial: kernel/drivers/serial.x86.o kernel/drivers/console.x86.o
 
 build/host/test_transport: kernel/nngcompat.x86.o kernel/ipc/ipc.x86.o
 
+build/host/test_tasks: kernel/sched/task.x86.o services/scheduler/round_robin.x86.o \
+                       kernel/arch/x86/context_switch.x86.o
+
 # FORCE, because nothing here tracks the headers. One build takes a second.
 build/host/test_%: tests/host/test_%.c tests/host/i386/runtime.c FORCE
 	@mkdir -p build/host
@@ -514,12 +517,14 @@ ifeq ($(X86_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh x86
 	@python3 scripts/test_witness.py x86
 	@python3 scripts/test_user_isolation.py x86
+	@python3 scripts/test_task_switch.py x86
 	@python3 scripts/test_stuck_port.py x86
 endif
 ifeq ($(ARM_TOOLCHAIN_AVAILABLE),1)
 	@./scripts/run_unit_tests.sh arm
 	@python3 scripts/test_witness.py arm
 	@python3 scripts/test_user_isolation.py arm
+	@python3 scripts/test_task_switch.py arm
 	@python3 scripts/test_stuck_port.py arm
 endif
 ifeq ($(RISCV_TOOLCHAIN_AVAILABLE),1)

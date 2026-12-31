@@ -5,12 +5,13 @@
 #include "interrupt.h"
 
 #define DRAIN_BATCH 32u
+#define HEARTBEAT_TICKS 100u     /* one second */
 
 ipc_ring_t       ipc_ring;
 volatile uint8_t auditor_enabled = 0;
 
 static uint64_t tick_count       = 0;
-static uint32_t heartbeat_counter = 0;
+static uint64_t last_heartbeat   = 0;
 
 /* ── Payload fingerprint: 4× FNV-1a-32 with distinct seeds ──────── */
 
@@ -590,9 +591,11 @@ void auditor_tick(void) {
     }
 
     tick_count++;
-    heartbeat_counter++;
-    if (heartbeat_counter >= 100u) {
+    /* By the clock, because the main loop runs more or less often than once for
+     * each tick when other tasks are ready. */
+    const uint64_t now = hw_get_jiffies();
+    if (now - last_heartbeat >= HEARTBEAT_TICKS) {
         emit_heartbeat_record();
-        heartbeat_counter = 0;
+        last_heartbeat = now;
     }
 }

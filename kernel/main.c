@@ -672,10 +672,8 @@ void test_task_caps(void) {
  *   (3) TASK_TERMINATED tasks are skipped by the scheduler,
  *   (4) control returns to kernel_task after all children terminate.
  *
- * The test sweeps any stale READY tasks in tasks[] before yielding —
- * specifically the leaked task from test_task_caps subtest 1, which
- * has no saved frame (never set up by task_setup_initial_frame). The
- * scheduler still picks such a task, and task_yield then does nothing.
+ * The test ends every older task before it yields, so that only its own
+ * two take turns.
  */
 static volatile int task_a_runs = 0;
 static volatile int task_b_runs = 0;
@@ -712,8 +710,6 @@ void test_task_lifecycle(void) {
     task_a_runs = 0;
     task_b_runs = 0;
 
-    /* Park stale tasks so the scheduler doesn't pick one with no
-     * valid saved frame. */
     task_t* table = task_table();
     int n = task_table_count();
     for (int i = 0; i < n; i++) {
@@ -748,8 +744,11 @@ void test_task_lifecycle(void) {
         log_message(LOG_ERROR, "test_task_lifecycle: task_find failed\n");
         return;
     }
-    task_setup_initial_frame(t_a, test_task_lifecycle_body_a);
-    task_setup_initial_frame(t_b, test_task_lifecycle_body_b);
+    if (task_start(t_a, test_task_lifecycle_body_a) != 0 ||
+        task_start(t_b, test_task_lifecycle_body_b) != 0) {
+        log_message(LOG_ERROR, "test_task_lifecycle: task_start failed\n");
+        return;
+    }
 
     log_message(LOG_INFO, "test_task_lifecycle: yielding to children...\n");
     task_yield();
@@ -789,6 +788,68 @@ static void test_task_run_body(void) {
     __asm__ volatile("cli");
 #endif
     task_end_current(7);
+}
+
+/* Fill the registers that a function must keep, and switch from prev to next.
+ * Return 0 if they are the same after the switch back. This calls the switch code
+ * itself: the C code of task_yield also saves some of them, which hides a loss
+ * until the compiler makes a different choice. */
+uint32_t test_registers_over_switch(uint32_t pattern, task_t* prev, task_t* next);
+#if defined(__i386__)
+__asm__(".pushsection .text\n"
+        "test_registers_over_switch:\n"
+        "    pushl %ebp\n    pushl %ebx\n    pushl %esi\n    pushl %edi\n"
+        "    movl  20(%esp), %ebx\n"
+        "    leal  1(%ebx), %esi\n    leal  2(%ebx), %edi\n    leal  3(%ebx), %ebp\n"
+        "    pushl 28(%esp)\n    pushl 28(%esp)\n"          /* next, then prev */
+        "    call  x86_context_switch\n    addl  $8, %esp\n"
+        "    movl  20(%esp), %eax\n"
+        "    subl  %eax, %ebx\n    subl  %eax, %esi\n"
+        "    subl  %eax, %edi\n    subl  %eax, %ebp\n"
+        "    xorl  $1, %esi\n    xorl  $2, %edi\n    xorl  $3, %ebp\n"
+        "    movl  %ebx, %eax\n    orl   %esi, %eax\n"
+        "    orl   %edi, %eax\n    orl   %ebp, %eax\n"
+        "    popl  %edi\n    popl  %esi\n    popl  %ebx\n    popl  %ebp\n"
+        "    ret\n"
+        ".popsection\n");
+#else
+__asm__(".pushsection .text\n"
+        "test_registers_over_switch:\n"
+        "    push  {r4-r11, lr}\n    push  {r0}\n"
+        "    add   r4, r0, #4\n"
+        "    add   r5, r0, #5\n"
+        "    add   r6, r0, #6\n"
+        "    add   r7, r0, #7\n"
+        "    add   r8, r0, #8\n"
+        "    add   r9, r0, #9\n"
+        "    add   r10, r0, #10\n"
+        "    add   r11, r0, #11\n"
+        "    mov   r0, r1\n    mov   r1, r2\n    bl    arm_context_switch\n"
+        "    pop   {r0}\n    mov   r1, #0\n"
+        "    sub   r4, r4, r0\n    eor   r4, r4, #4\n    orr   r1, r1, r4\n"
+        "    sub   r5, r5, r0\n    eor   r5, r5, #5\n    orr   r1, r1, r5\n"
+        "    sub   r6, r6, r0\n    eor   r6, r6, #6\n    orr   r1, r1, r6\n"
+        "    sub   r7, r7, r0\n    eor   r7, r7, #7\n    orr   r1, r1, r7\n"
+        "    sub   r8, r8, r0\n    eor   r8, r8, #8\n    orr   r1, r1, r8\n"
+        "    sub   r9, r9, r0\n    eor   r9, r9, #9\n    orr   r1, r1, r9\n"
+        "    sub   r10, r10, r0\n    eor   r10, r10, #10\n    orr   r1, r1, r10\n"
+        "    sub   r11, r11, r0\n    eor   r11, r11, #11\n    orr   r1, r1, r11\n"
+        "    mov   r0, r1\n    pop   {r4-r11, pc}\n"
+        ".popsection\n");
+#endif
+
+static task_t* registers_caller;
+static task_t* registers_task;
+static uint32_t lost_in_task;
+static void test_registers_body(void) {
+    for (;;) lost_in_task = test_registers_over_switch(0xA5000000u, registers_task,
+                                                       registers_caller);
+}
+
+static volatile int other_task_runs;
+static void test_other_task_body(void) {
+    other_task_runs++;
+    task_end_current(0);
 }
 
 static int interrupts_enabled(void) {
@@ -847,7 +908,41 @@ static void test_task_run(void) {
     } else {
         log_message(LOG_ERROR, "Task run test 3 FAIL: nested=%d\n", nested_run);
     }
-    log_message(LOG_INFO, "Task run tests: %d/3 passed\n", pass);
+
+    /* The timer takes the CPU only from user code, because the kernel has no
+     * locks against a switch. So a ready task must wait for longer than a turn. */
+    other_task_runs = 0;
+    int started = (t != NULL) ? task_start(t, test_other_task_body) : -2;
+    const uint64_t began = hw_get_jiffies();
+    while (hw_get_jiffies() - began < 5u) {}
+    int runs_before = other_task_runs;
+    bool switched = task_yield();
+    if (started == 0 && runs_before == 0 && switched && other_task_runs == 1) {
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Task run test 4 FAIL: start=%d runs before=%d after=%d\n",
+                    started, runs_before, other_task_runs);
+    }
+
+    registers_caller = self;
+    registers_task   = t;
+    lost_in_task     = 1u;
+    uint32_t lost    = 1u;
+    started = (t != NULL) ? task_start(t, test_registers_body) : -2;
+    if (started == 0) {
+        spl_t old = splhigh();
+        lost  = test_registers_over_switch(0x5A000000u, self, t);
+        lost |= test_registers_over_switch(0x5A000000u, self, t);  /* now t looks */
+        t->state = TASK_TERMINATED;
+        splx(old);
+    }
+    if (started == 0 && lost == 0u && lost_in_task == 0u) {
+        pass++;
+    } else {
+        log_message(LOG_ERROR, "Task run test 5 FAIL: start=%d lost=0x%x, in the task 0x%x\n",
+                    started, (unsigned int)lost, (unsigned int)lost_in_task);
+    }
+    log_message(LOG_INFO, "Task run tests: %d/5 passed\n", pass);
 #endif
 }
 
@@ -2930,6 +3025,10 @@ void kmain(void) {
      * (-DLUGH_CAPTURE_BUILD) therefore runs none of them.
      * See docs/superpowers/specs/2026-12-15-capture-build-design.md */
 #ifndef LUGH_CAPTURE_BUILD
+#if !defined(__riscv)       /* it has no task switch yet */
+    task_checks = true;
+#endif
+
     // Run NNG tests
     test_nng();
     test_energy_grid_alert();
@@ -2989,6 +3088,7 @@ void kmain(void) {
     // For now, we'll just hardcode a test address
     uint32_t user_eip = 0x400000; // Entry point from linker script
     uint32_t user_esp = 0x700000; // Stack position
+    task_t* program = NULL;       // the user program until it ended
     
     // Check if we have a user program to load (would come from initrd or filesystem)
     // Using the symbols created by objcopy
@@ -3022,13 +3122,12 @@ void kmain(void) {
         if (load_user_program(binary_start, size, &user_eip, &user_esp) == 0) {
             log_message(LOG_INFO, "User program loaded: eip=0x%x, esp=0x%x\n", (unsigned int)user_eip, (unsigned int)user_esp);
             log_message(LOG_INFO, "User program loaded, switching to user mode\n");
-            // Run the table-resident copy, which the scheduler and the IPC
-            // paths see too. This returns when the program ended.
-            if (user_run(task_find(user_init_task.task_id), user_eip, user_esp) == 0) {
-                log_message(LOG_INFO, "User task %u ended, the kernel continues\n",
-                            user_init_task.task_id);
-            } else {
-                log_message(LOG_ERROR, "Failed to run the user program\n");
+            // The table-resident copy, which the scheduler and the IPC paths
+            // see too. It gets its first turn from the main loop.
+            program = task_find(user_init_task.task_id);
+            if (user_start(program, user_eip, user_esp) != 0) {
+                log_message(LOG_ERROR, "Failed to start the user program\n");
+                program = NULL;
             }
         } else {
             log_message(LOG_ERROR, "Failed to load user program\n");
@@ -3037,11 +3136,15 @@ void kmain(void) {
     
     log_message(LOG_INFO, "Entering kernel main loop\n");
     
-    // Simple microkernel main loop - for now, just idle
+    // The kernel task is one of the tasks: it does its own work, and then the
+    // others get their turns. The CPU sleeps only if none of them is ready.
     while (1) {
-        // Process any pending events
         process_events();
-        // Idle the CPU to conserve power
-        cpu_idle();
+        if (program != NULL && program->state == (uint64_t)TASK_TERMINATED) {
+            log_message(LOG_INFO, "User task %u ended, the kernel continues\n",
+                        program->task_id);
+            program = NULL;
+        }
+        if (!task_yield()) cpu_idle();
     }
 }

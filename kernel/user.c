@@ -52,12 +52,12 @@ extern int user_bootstrap_channel;
 int ipc_create_channel(uint32_t security_level, uint32_t domain,
                        uint32_t cap_mask, int protocol);
 
-/* A task entry function has no arguments, so user_run leaves them here. */
+/* A task entry function has no arguments, so user_start leaves them here. */
 static uint32_t user_entry;
 static uint32_t user_stack;
 
 /* The kernel side of a user task, on its own kernel stack. */
-static void user_start(void) {
+static void user_task(void) {
     (void)spl0();   /* the switch to a new task leaves interrupts masked */
     /* The channel inherits the narrow cap_mask of this task, so OP_DELETE or
      * OP_WRITE through it produces a DENY_CAP_PRIV auditor record. */
@@ -75,10 +75,10 @@ static void user_start(void) {
     task_end_current(TASK_EXIT_FAULT);  /* it refused the addresses */
 }
 
-int user_run(task_t* t, uint32_t user_eip, uint32_t user_esp) {
+int user_start(task_t* t, uint32_t user_eip, uint32_t user_esp) {
     user_entry = user_eip;
     user_stack = user_esp;
-    return task_run(t, user_start);
+    return task_start(t, user_task);
 }
 
 /**

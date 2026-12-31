@@ -84,7 +84,8 @@ void outb(uint16_t address, uint8_t value) {
 
 task_t *current_task;
 
-uint64_t hw_get_jiffies(void) { return 0u; }
+static uint64_t now;
+uint64_t hw_get_jiffies(void) { return now; }
 
 /* The log also writes to the screen of a PC, at this fixed address. */
 static void map_screen(void) {
@@ -312,10 +313,40 @@ static void test_reports_leave_room_for_messages(void) {
         }
         CHECK(in_ring == refused, "%u bytes for each tick: the ring lost %u, not %u", bytes,
               refused, in_ring);
-        /* A heartbeat for each 100 ticks is there or lost too. */
+        /* The clock stands still, so there is no heartbeat. */
         uint32_t known = messages + at_port + others;
-        CHECK(known >= pushed && known <= pushed + 4u, "%u bytes for each tick: %u of %u",
+        CHECK(known == pushed, "%u bytes for each tick: %u of %u",
               bytes, known, pushed);
+    }
+}
+
+/* A reader takes the heartbeats as the clock of the kernel, so they must not
+ * depend on how often the main loop runs. */
+static void test_heartbeats_follow_the_clock(void) {
+    static const struct { uint32_t calls, ticks; } loops[] = {
+        { 1u, 1u }, { 1u, 2u }, { 1u, 7u }, { 50u, 1u }, { 1000u, 1u },
+    };
+    for (size_t i = 0u; i < sizeof(loops) / sizeof(loops[0]); i++) {
+        start();
+        ring_init(&ipc_ring);
+        const uint64_t began = now;
+        uint64_t last = began;
+        uint32_t beats = 0u, seen = audit_port.count;
+        while (now - began < 1000u) {
+            for (uint32_t call = 0u; call < loops[i].calls; call++) auditor_tick();
+            for (; seen < audit_port.count; seen += RECORD, beats++) {
+                CHECK(beats == 0u || now - last >= 100u, "loop %zu: a beat after %u ticks", i,
+                      (uint32_t)(now - last));
+                last = now;
+            }
+            now += loops[i].ticks;
+        }
+        CHECK(beats >= 9u && beats <= 11u, "loop %zu: %u beats in 1000 ticks", i, beats);
+        /* The beats of a long pause do not come later all at once. */
+        now += 1000u;
+        for (int call = 0; call < 5; call++) auditor_tick();
+        CHECK(audit_port.count - seen == RECORD, "loop %zu: %u bytes after a pause", i,
+              audit_port.count - seen);
     }
 }
 
@@ -439,6 +470,7 @@ int main(void) {
     RUN(random_runs_count_every_record);
     RUN(reports_leave_room_for_records);
     RUN(reports_leave_room_for_messages);
+    RUN(heartbeats_follow_the_clock);
     RUN(ring_overflow_waits_for_the_port);
     RUN(ring_damage_keeps_the_overflow);
     RUN(log_counts_lost_bytes);

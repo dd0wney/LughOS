@@ -111,21 +111,35 @@ typedef struct {
 void arm_context_switch(task_t* prev, task_t* next);
 void x86_context_switch(task_t* prev, task_t* next);
 
-/* High-level scheduler helpers (Phase 3 A5). task_yield asks the scheduler
- * for the next runnable task and switches to it (arch-dispatched). It's
- * a no-op when the scheduler picks the same task. IRQs are masked across
- * the switch via splhigh/splx. */
+/* Give the CPU to the next ready task, and return true when this one has it
+ * again. Return false at once if no other task is ready. */
 typedef void (*task_entry_fn)(void);
-void task_setup_initial_frame(task_t* t, task_entry_fn entry);
-void task_yield(void);
+bool task_yield(void);
 
-/* Run t from entry on its own kernel stack, and return 0 when it ended. The
- * caller waits, and only one task can run in this way at a time. Return -1 if
- * t cannot run. */
+/* The end of each interrupt that came during user code calls this. If the turn of
+ * the task is over, the next ready task gets the CPU. An interrupt of kernel code
+ * must not call it: the kernel has no locks against a switch at any moment. */
+void task_user_interrupted(void);
+
+/* What is wrong in the task table, or NULL: exactly one task runs, it is
+ * current_task, and each task that waits has its saved stack pointer in its own
+ * stack. A wrong switch breaks this at once, but a crash can come much later. */
+const char* task_table_error(void);
+/* Stop the system if a switch leaves the table wrong. Only the test build sets
+ * this, because each check reads the whole table. */
+extern bool task_checks;
+
+/* Make t ready to run from entry on its own kernel stack. It gets the CPU when
+ * its turn comes. A task that ended can start again. Return -1 if t has no
+ * stack, or if it is ready or runs. RISC-V has no task switch yet: there, entry
+ * runs at once, and the system halts when the task ends. */
+int task_start(task_t* t, task_entry_fn entry);
+
+/* Start t, and return 0 when it ended. The caller keeps its turns. Return -1 if
+ * t cannot start. */
 int task_run(task_t* t, task_entry_fn entry);
 
-/* End the current task and continue the caller of its task_run. The system
- * halts if there is no such caller. */
+/* End the current task. The system halts if the kernel task calls this. */
 #define TASK_EXIT_FAULT (-1)   /* exit code after a CPU exception */
 void task_end_current(int exit_code) __attribute__((noreturn));
 
@@ -260,9 +274,8 @@ void enter_user_mode(uint32_t user_eip, uint32_t user_esp) __attribute__((noretu
 
 /* User mode functions */
 void switch_to_user_mode(uint32_t user_eip, uint32_t user_esp);
-/* Run a loaded user program as task t. Return 0 when the task ended, for any
- * reason, and -1 if the task could not run. */
-int user_run(task_t* t, uint32_t user_eip, uint32_t user_esp);
+/* Start a loaded user program as task t, see task_start. */
+int user_start(task_t* t, uint32_t user_eip, uint32_t user_esp);
 
 // moved to memory.h
 // int load_user_program(const void* binary_ptr, size_t size, uint32_t* eip, uint32_t* esp);
