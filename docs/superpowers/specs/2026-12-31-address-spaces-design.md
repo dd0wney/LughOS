@@ -135,7 +135,7 @@ must not hold it.
 | State | x86 | ARM |
 |---|---|---|
 | **x87 and MMX** | Save and restore at each switch, on the kernel stack of the task (108 bytes). A new program starts with a clean state | Does not exist |
-| **SSE and AVX** | Stay off. The kernel clears the enable bits in `CR4` at boot, and does not trust the boot loader | Does not exist |
+| **SSE and AVX** | Stay off. The kernel sets `CR4` to 0 at boot, and does not trust the boot loader. A switch also loads a clean image with `fxrstor`, because `fxrstor` and `fxsave` reach `MXCSR` with SSE off (measured with KVM), and on some CPUs perhaps the XMM registers | Does not exist |
 | **VFP** | Does not exist | Stays off, as the CPU starts. A test proves it |
 | **General registers at the start** | All zero, except the stack pointer | The same |
 | **After a system call** | No change | `r0` to `r3` and `r12` are zero |
