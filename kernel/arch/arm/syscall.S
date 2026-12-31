@@ -40,6 +40,14 @@ syscall_entry:
     pop  {r12}
     msr  spsr_cxsf, r12
     pop  {r4-r11, lr}        @ restore + LR_svc
+
+    @ The C code left values of the kernel in the other registers. No system
+    @ call returns a value yet.
+    mov  r0, #0
+    mov  r1, #0
+    mov  r2, #0
+    mov  r3, #0
+    mov  r12, #0
     movs pc, lr              @ exception return: PC←lr, CPSR←SPSR_svc
 
 /* Dead-code trampoline: kernel doesn't make syscalls into itself. Kept
